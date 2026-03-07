@@ -192,9 +192,11 @@ class RegionCanvas(QWidget):
             return
 
         for index, region in enumerate(self.regions):
+            painter.save()
             rect = self._working_rect if index == self.selected_index and self._working_rect is not None else self._region_to_rect(region)
             widget_rect = self._normalized_rect_to_widget_rect(rect)
             color = self._to_qcolor(region.get("color", [0, 255, 0]))
+            painter.setBrush(Qt.NoBrush)
             painter.setPen(QPen(color, 2 if index != self.selected_index else 3))
             painter.drawRect(widget_rect)
 
@@ -205,23 +207,29 @@ class RegionCanvas(QWidget):
 
             if index == self.selected_index:
                 self._draw_handles(painter, widget_rect, color)
+            painter.restore()
 
     def _draw_preview_rect(self, painter: QPainter) -> None:
         if self._preview_rect is None:
             return
 
+        painter.save()
         widget_rect = self._normalized_rect_to_widget_rect(self._preview_rect)
+        painter.setBrush(Qt.NoBrush)
         painter.setPen(QPen(QColor("#22c55e"), 2, Qt.DashLine))
         painter.drawRect(widget_rect)
         painter.fillRect(QRect(widget_rect.left(), max(0, widget_rect.top() - 28), 180, 24), QColor(255, 255, 255, 225))
         painter.setPen(QColor("#15803d"))
         painter.drawText(widget_rect.left() + 6, max(18, widget_rect.top() - 10), "拖拽中：松开即新建区域")
+        painter.restore()
 
     def _draw_handles(self, painter: QPainter, widget_rect: QRect, color: QColor) -> None:
+        painter.save()
         painter.setBrush(QColor(255, 255, 255))
         painter.setPen(QPen(color, 2))
         for point in self._handle_points(widget_rect).values():
             painter.drawRect(point.x() - 5, point.y() - 5, 10, 10)
+        painter.restore()
 
     def _find_region_at_point(self, point: tuple[float, float]) -> int:
         for index in range(len(self.regions) - 1, -1, -1):
@@ -700,4 +708,3 @@ class RegionEditorDialog(QDialog):
         while f"{base_name}{index}" in existing_names:
             index += 1
         return f"{base_name}{index}"
-
