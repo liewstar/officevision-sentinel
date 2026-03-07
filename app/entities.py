@@ -97,3 +97,7 @@ class FaceMatchResult:
     score: float = 0.0
     person: Optional[PersonProfile] = None
     face_bbox: Optional[tuple[int, int, int, int]] = None
+    candidate_person: Optional[PersonProfile] = None
+    second_best_score: float = 0.0
+    detector_score: float = 0.0
+    quality_score: float = 0.0

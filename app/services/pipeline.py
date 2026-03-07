@@ -6,8 +6,8 @@ from pathlib import Path
 
 import cv2
 
-from app.algorithms.detector import build_person_detector
 from app.algorithms.access_events import AccessEventEngine
+from app.algorithms.detector import build_person_detector
 from app.algorithms.face_recognition import build_face_recognizer
 from app.algorithms.interaction_events import InteractionEventEngine
 from app.algorithms.regions import RegionManager
@@ -28,17 +28,23 @@ class SurveillancePipeline:
         ensure_runtime_dirs(self.config)
 
         self.people = self._load_people()
+        self.people_by_code = {person.person_code: person for person in self.people}
         self.detector = build_person_detector(self.config)
+
         tracker_config = self.config.get("tracker", {})
         self.tracker = CentroidTracker(
             max_distance=int(tracker_config.get("max_distance", 90)),
             max_missed=int(tracker_config.get("max_missed", 20)),
         )
+
         self.face_recognizer = build_face_recognizer(self.config, self.people)
+        self._load_face_runtime_config()
+
         self.region_manager = RegionManager(self.config.get("regions", []))
         self.access_event_engine = AccessEventEngine(self.config, self.region_manager.by_name)
         self.interaction_event_engine = InteractionEventEngine(self.config, self.region_manager.by_name)
         self.rule_engine = BehaviorRuleEngine(self.config, self.region_manager.by_name)
+
         self.db = DatabaseManager(self.config.get("storage", {}).get("db_path", "data/db/mvp_surveillance.db"))
         self.db.upsert_people(self.people)
 
@@ -51,7 +57,9 @@ class SurveillancePipeline:
 
     def reload_face_gallery(self) -> int:
         self.people = self._load_people()
+        self.people_by_code = {person.person_code: person for person in self.people}
         self.face_recognizer = build_face_recognizer(self.config, self.people)
+        self._load_face_runtime_config()
         self.db.upsert_people(self.people)
         return len(self.face_recognizer.gallery)
 
@@ -62,7 +70,7 @@ class SurveillancePipeline:
         self.region_manager.draw_regions(annotated)
 
         detections = self.detector.detect(frame)
-        active_tracks, removed_tracks = self.tracker.update(detections, timestamp)
+        active_tracks, _ = self.tracker.update(detections, timestamp)
 
         self._apply_face_recognition(frame, active_tracks, timestamp)
 
@@ -109,6 +117,7 @@ class SurveillancePipeline:
         self.rule_engine.cleanup(active_track_ids)
         self.access_event_engine.cleanup(active_track_ids)
         self.interaction_event_engine.cleanup(active_track_ids)
+
         status = {
             "frame_index": self.frame_index,
             "track_count": len(active_tracks),
@@ -116,6 +125,7 @@ class SurveillancePipeline:
             "gallery_size": len(self.face_recognizer.gallery),
             "access_event_count": len(access_events),
             "interaction_event_count": len(interaction_events),
+            "recognized_track_count": sum(1 for track in active_tracks if track.person_type != "unknown"),
         }
         return annotated, active_tracks, alerts, status
 
@@ -124,6 +134,7 @@ class SurveillancePipeline:
 
     def reload_region_config(self) -> int:
         self.config = load_yaml_config(self.config_path)
+        self._load_face_runtime_config()
         self.region_manager = RegionManager(self.config.get("regions", []))
         self.access_event_engine = AccessEventEngine(self.config, self.region_manager.by_name)
         self.interaction_event_engine = InteractionEventEngine(self.config, self.region_manager.by_name)
@@ -165,17 +176,45 @@ class SurveillancePipeline:
             for item in items
         ]
 
+    def _load_face_runtime_config(self) -> None:
+        face_config = self.config.get("face", {})
+        self.face_vote_window = int(face_config.get("vote_window", 6))
+        self.face_vote_min_count = int(face_config.get("vote_min_count", 3))
+        self.face_switch_min_count = int(face_config.get("switch_min_count", 4))
+        self.face_vote_min_score = float(face_config.get("vote_min_score", 0.34))
+        self.face_vote_candidate_threshold = float(face_config.get("vote_candidate_threshold", 0.28))
+        self.face_strong_match_threshold = float(face_config.get("strong_match_threshold", 0.38))
+        self.face_margin_threshold = float(face_config.get("margin_threshold", 0.08))
+        self.face_quality_threshold = float(face_config.get("quality_threshold", 0.20))
+        self.face_detector_accept_threshold = float(face_config.get("detector_accept_threshold", 0.80))
+        self.face_release_unknown_frames = int(face_config.get("release_unknown_frames", 6))
+        self.face_support_ratio = float(face_config.get("support_ratio", 0.50))
+        self.face_switch_support_ratio = float(face_config.get("switch_support_ratio", 0.65))
+
     def _apply_face_recognition(self, frame, active_tracks: list[TrackState], timestamp: datetime) -> None:
         candidate_results: list[tuple[float, float, TrackState, object]] = []
+        track_results: dict[int, object] = {}
+
         for track in active_tracks:
             track.face_bbox = None
-            track.face_score = 0.0
+            track.recent_candidate_code = ""
+            track.recent_candidate_score = 0.0
+            track.recent_candidate_margin = 0.0
+            track.face_quality = 0.0
 
             result = self.face_recognizer.recognize(frame, track.bbox)
+            track_results[track.track_id] = result
             track.last_recognition_at = timestamp
+
             if result.face_bbox is None:
                 track.face_misses += 1
                 continue
+
+            track.face_quality = result.quality_score
+            if result.candidate_person is not None:
+                track.recent_candidate_code = result.candidate_person.person_code
+                track.recent_candidate_score = result.score
+                track.recent_candidate_margin = result.score - result.second_best_score
 
             association_score = self._score_face_track_association(track.bbox, result.face_bbox)
             if association_score is None:
@@ -183,9 +222,6 @@ class SurveillancePipeline:
                 continue
 
             candidate_results.append((association_score, result.score, track, result))
-
-        if not candidate_results:
-            return
 
         used_tracks: set[int] = set()
         used_faces: list[tuple[int, int, int, int]] = []
@@ -201,17 +237,128 @@ class SurveillancePipeline:
             track.face_misses = 0
             self._append_face_trail(track, result.face_bbox)
 
-            if track.person_type == "unknown":
-                if result.matched and result.person is not None:
-                    track.person_code = result.person.person_code
-                    track.person_name = result.person.name
-                    track.person_type = result.person.person_type
-                    track.face_score = match_score
-            elif result.matched and result.person is not None and result.person.person_code == track.person_code:
-                track.face_score = match_score
-
             used_tracks.add(track.track_id)
             used_faces.append(result.face_bbox)
+
+        for track in active_tracks:
+            result = track_results.get(track.track_id)
+            if result is None:
+                self._append_identity_observation(track, "", 0.0)
+                self._stabilize_identity(track)
+                continue
+
+            if track.track_id in used_tracks and track.face_bbox is not None:
+                candidate_code, candidate_score = self._extract_identity_observation(track, result)
+                self._append_identity_observation(track, candidate_code, candidate_score)
+            else:
+                self._append_identity_observation(track, "", 0.0)
+
+            self._stabilize_identity(track)
+
+    def _extract_identity_observation(self, track: TrackState, result) -> tuple[str, float]:
+        if result.face_bbox is None or result.candidate_person is None:
+            return "", 0.0
+
+        if result.quality_score < self.face_quality_threshold:
+            return "", 0.0
+        if result.detector_score < self.face_detector_accept_threshold:
+            return "", 0.0
+
+        margin = result.score - result.second_best_score
+        candidate_code = result.candidate_person.person_code
+
+        if (
+            track.person_code
+            and candidate_code == track.person_code
+            and result.score >= max(0.0, self.face_vote_candidate_threshold - 0.03)
+            and margin >= self.face_margin_threshold * 0.35
+        ):
+            return candidate_code, result.score
+
+        if result.score >= self.face_strong_match_threshold and margin >= self.face_margin_threshold * 0.5:
+            return candidate_code, result.score
+
+        if result.score >= self.face_vote_candidate_threshold and margin >= self.face_margin_threshold:
+            return candidate_code, result.score
+
+        return "", 0.0
+
+    def _append_identity_observation(self, track: TrackState, candidate_code: str, candidate_score: float) -> None:
+        track.identity_history.append((candidate_code, candidate_score))
+        if len(track.identity_history) > self.face_vote_window:
+            track.identity_history.pop(0)
+
+    def _stabilize_identity(self, track: TrackState) -> None:
+        history = track.identity_history[-self.face_vote_window :]
+        if not history:
+            return
+
+        score_by_code: dict[str, list[float]] = {}
+        for candidate_code, candidate_score in history:
+            if not candidate_code:
+                continue
+            score_by_code.setdefault(candidate_code, []).append(candidate_score)
+
+        if not score_by_code:
+            track.unknown_streak += 1
+            if track.unknown_streak >= self.face_release_unknown_frames:
+                self._clear_track_identity(track)
+            return
+
+        best_code = max(
+            score_by_code,
+            key=lambda code: (
+                len(score_by_code[code]),
+                sum(score_by_code[code]) / max(1, len(score_by_code[code])),
+                max(score_by_code[code]),
+            ),
+        )
+        best_scores = score_by_code[best_code]
+        best_count = len(best_scores)
+        avg_score = sum(best_scores) / max(1, best_count)
+        support_ratio = best_count / max(1, len(history))
+
+        if track.person_code:
+            if best_code == track.person_code:
+                track.face_score = avg_score
+                track.unknown_streak = 0
+                return
+
+            if (
+                best_count >= self.face_switch_min_count
+                and avg_score >= self.face_vote_min_score
+                and support_ratio >= self.face_switch_support_ratio
+            ):
+                self._apply_track_identity(track, best_code, avg_score)
+                return
+            return
+
+        if (
+            best_count >= self.face_vote_min_count
+            and avg_score >= self.face_vote_min_score
+            and support_ratio >= self.face_support_ratio
+        ):
+            self._apply_track_identity(track, best_code, avg_score)
+            return
+
+        track.unknown_streak += 1
+
+    def _apply_track_identity(self, track: TrackState, person_code: str, score: float) -> None:
+        person = self.people_by_code.get(person_code)
+        if person is None:
+            return
+        track.person_code = person.person_code
+        track.person_name = person.name
+        track.person_type = person.person_type
+        track.face_score = score
+        track.unknown_streak = 0
+
+    def _clear_track_identity(self, track: TrackState) -> None:
+        track.person_code = ""
+        track.person_name = "未知人员"
+        track.person_type = "unknown"
+        track.face_score = 0.0
+        track.unknown_streak = 0
 
     def _score_face_track_association(
         self,
@@ -330,9 +477,7 @@ class SurveillancePipeline:
     ) -> str:
         snapshot_dir = Path(self.config.get("storage", {}).get("snapshot_dir", "data/snapshots"))
         snapshot_dir.mkdir(parents=True, exist_ok=True)
-        file_name = (
-            f"{timestamp.strftime('%Y%m%d_%H%M%S')}_track{track.track_id}_{alert.alert_code.lower()}.jpg"
-        )
+        file_name = f"{timestamp.strftime('%Y%m%d_%H%M%S')}_track{track.track_id}_{alert.alert_code.lower()}.jpg"
         output_path = snapshot_dir / file_name
         cv2.imwrite(str(output_path), frame)
         return str(output_path)

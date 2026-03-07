@@ -26,6 +26,7 @@ class BaseFaceRecognizer:
     def __init__(self, people: list[PersonProfile]) -> None:
         self.people = {person.person_code: person for person in people}
         self.gallery: dict[str, list[np.ndarray]] = {}
+        self.gallery_prototypes: dict[str, np.ndarray] = {}
         self.name = "base"
 
     def reload_gallery(self) -> None:
@@ -33,6 +34,80 @@ class BaseFaceRecognizer:
 
     def recognize(self, frame: np.ndarray, bbox: tuple[int, int, int, int]) -> FaceMatchResult:
         raise NotImplementedError
+
+    def _match_embedding(self, embedding: np.ndarray) -> tuple[str, float, float]:
+        if not self.gallery:
+            return "", 0.0, 0.0
+
+        scored_candidates: list[tuple[float, str]] = []
+        for person_code, references in self.gallery.items():
+            reference_scores = sorted(
+                (float(np.dot(embedding, reference)) for reference in references),
+                reverse=True,
+            )
+            if not reference_scores:
+                continue
+
+            max_reference_score = reference_scores[0]
+            fused_score = max_reference_score
+            prototype = self.gallery_prototypes.get(person_code)
+            if prototype is not None and len(reference_scores) > 1:
+                top_k_count = min(2, len(reference_scores))
+                mean_topk_score = sum(reference_scores[:top_k_count]) / top_k_count
+                prototype_score = float(np.dot(embedding, prototype))
+                fused_score = prototype_score * 0.50 + mean_topk_score * 0.30 + max_reference_score * 0.20
+
+            scored_candidates.append((fused_score, person_code))
+
+        if not scored_candidates:
+            return "", 0.0, 0.0
+
+        scored_candidates.sort(key=lambda item: item[0], reverse=True)
+        best_score, best_code = scored_candidates[0]
+        second_best_score = scored_candidates[1][0] if len(scored_candidates) > 1 else 0.0
+        return best_code, best_score, second_best_score
+
+    def _set_gallery(self, gallery: dict[str, list[np.ndarray]]) -> None:
+        self.gallery = gallery
+        self.gallery_prototypes = {}
+
+        for person_code, references in gallery.items():
+            if not references:
+                continue
+
+            if len(references) == 1:
+                self.gallery_prototypes[person_code] = references[0]
+                continue
+
+            prototype = np.mean(np.stack(references, axis=0), axis=0)
+            norm = np.linalg.norm(prototype)
+            if norm == 0:
+                self.gallery_prototypes[person_code] = references[0]
+                continue
+            self.gallery_prototypes[person_code] = (prototype / norm).astype("float32")
+
+    def _estimate_face_quality(
+        self,
+        image: np.ndarray,
+        face_rect: tuple[int, int, int, int],
+    ) -> float:
+        x, y, width, height = [int(value) for value in face_rect]
+        x = max(0, x)
+        y = max(0, y)
+        width = max(1, width)
+        height = max(1, height)
+        crop = image[y : y + height, x : x + width]
+        if crop.size == 0:
+            return 0.0
+
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        laplacian_var = float(cv2.Laplacian(gray, cv2.CV_32F).var())
+        sharpness_score = min(1.0, laplacian_var / 180.0)
+        size_score = min(1.0, min(gray.shape[:2]) / 80.0)
+        brightness = float(gray.mean()) / 255.0
+        brightness_score = max(0.0, 1.0 - abs(brightness - 0.58) / 0.58)
+        quality_score = sharpness_score * 0.5 + size_score * 0.35 + brightness_score * 0.15
+        return max(0.0, min(1.0, quality_score))
 
 
 class OpenCVSFaceRecognizer(BaseFaceRecognizer):
@@ -100,7 +175,7 @@ class OpenCVSFaceRecognizer(BaseFaceRecognizer):
                     embeddings.append(embedding)
             if embeddings:
                 gallery[person.person_code] = embeddings
-        self.gallery = gallery
+        self._set_gallery(gallery)
 
     def recognize(self, frame: np.ndarray, bbox: tuple[int, int, int, int]) -> FaceMatchResult:
         roi, offset = self._extract_search_roi(frame, bbox)
@@ -111,31 +186,42 @@ class OpenCVSFaceRecognizer(BaseFaceRecognizer):
         if candidate is None:
             return FaceMatchResult(matched=False)
 
+        detector_score = float(candidate["face"][4]) if len(candidate["face"]) > 4 else 0.0
+        quality_score = self._estimate_face_quality(
+            candidate["image"],
+            tuple(int(value) for value in candidate["face"][:4]),
+        )
         face_bbox = self._convert_face_bbox(candidate["face"], candidate["scale"], offset)
         if not self.gallery:
-            return FaceMatchResult(matched=False, face_bbox=face_bbox)
+            return FaceMatchResult(
+                matched=False,
+                face_bbox=face_bbox,
+                detector_score=detector_score,
+                quality_score=quality_score,
+            )
 
         embedding = self._extract_feature(candidate["image"], candidate["face"])
         if embedding is None:
-            return FaceMatchResult(matched=False, face_bbox=face_bbox)
+            return FaceMatchResult(
+                matched=False,
+                face_bbox=face_bbox,
+                detector_score=detector_score,
+                quality_score=quality_score,
+            )
 
-        best_code = ""
-        best_score = -1.0
-        for person_code, references in self.gallery.items():
-            score = max(float(np.dot(embedding, reference)) for reference in references)
-            if score > best_score:
-                best_score = score
-                best_code = person_code
-
-        if not best_code or best_score < self.cosine_threshold:
-            return FaceMatchResult(matched=False, score=best_score, face_bbox=face_bbox)
-
-        person = self.people[best_code]
+        best_code, best_score, second_best_score = self._match_embedding(embedding)
+        candidate_person = self.people.get(best_code) if best_code else None
+        matched = bool(best_code and best_score >= self.cosine_threshold)
+        person = candidate_person if matched else None
         return FaceMatchResult(
-            matched=True,
+            matched=matched,
             score=best_score,
             person=person,
             face_bbox=face_bbox,
+            candidate_person=candidate_person,
+            second_best_score=second_best_score,
+            detector_score=detector_score,
+            quality_score=quality_score,
         )
 
     def _detect_best_face(self, image: np.ndarray) -> dict | None:
@@ -265,14 +351,21 @@ class SimpleFaceRecognizer(BaseFaceRecognizer):
             embeddings: list[np.ndarray] = []
             for image_path in person.face_images:
                 image = safe_imread(image_path)
-                if image is None:
+                if image is None or image.size == 0:
                     continue
-                embedding = self._extract_embedding(image)
+                gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+                faces = self.cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=4, minSize=(36, 36))
+                if len(faces) > 0:
+                    fx, fy, fw, fh = [int(value) for value in max(faces, key=lambda item: item[2] * item[3])]
+                    face_crop = image[fy : fy + fh, fx : fx + fw]
+                else:
+                    face_crop = image
+                embedding = self._extract_embedding(face_crop)
                 if embedding is not None:
                     embeddings.append(embedding)
             if embeddings:
                 gallery[person.person_code] = embeddings
-        self.gallery = gallery
+        self._set_gallery(gallery)
 
     def recognize(self, frame: np.ndarray, bbox: tuple[int, int, int, int]) -> FaceMatchResult:
         x1, y1, x2, y2 = bbox
@@ -293,31 +386,39 @@ class SimpleFaceRecognizer(BaseFaceRecognizer):
         face = max(faces, key=lambda item: item[2] * item[3])
         fx, fy, fw, fh = [int(value) for value in face]
         face_bbox = (x1 + fx, y1 + fy, x1 + fx + fw, y1 + fy + fh)
+        detector_score = 1.0
+        quality_score = self._estimate_face_quality(roi, (fx, fy, fw, fh))
         if not self.gallery:
-            return FaceMatchResult(matched=False, face_bbox=face_bbox)
+            return FaceMatchResult(
+                matched=False,
+                face_bbox=face_bbox,
+                detector_score=detector_score,
+                quality_score=quality_score,
+            )
 
         face_crop = roi[fy : fy + fh, fx : fx + fw]
         embedding = self._extract_embedding(face_crop)
         if embedding is None:
-            return FaceMatchResult(matched=False, face_bbox=face_bbox)
+            return FaceMatchResult(
+                matched=False,
+                face_bbox=face_bbox,
+                detector_score=detector_score,
+                quality_score=quality_score,
+            )
 
-        best_code = ""
-        best_score = -1.0
-        for person_code, references in self.gallery.items():
-            score = max(float(np.dot(embedding, reference)) for reference in references)
-            if score > best_score:
-                best_score = score
-                best_code = person_code
-
-        if not best_code or best_score < self.match_threshold:
-            return FaceMatchResult(matched=False, score=best_score, face_bbox=face_bbox)
-
-        person = self.people[best_code]
+        best_code, best_score, second_best_score = self._match_embedding(embedding)
+        candidate_person = self.people.get(best_code) if best_code else None
+        matched = bool(best_code and best_score >= self.match_threshold)
+        person = candidate_person if matched else None
         return FaceMatchResult(
-            matched=True,
+            matched=matched,
             score=best_score,
             person=person,
             face_bbox=face_bbox,
+            candidate_person=candidate_person,
+            second_best_score=second_best_score,
+            detector_score=detector_score,
+            quality_score=quality_score,
         )
 
     def _extract_embedding(self, image: np.ndarray) -> np.ndarray | None:

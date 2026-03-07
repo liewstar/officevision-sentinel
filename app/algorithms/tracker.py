@@ -27,6 +27,12 @@ class TrackState:
     face_score: float = 0.0
     face_misses: int = 0
     face_trail: list[tuple[int, int]] = field(default_factory=list)
+    identity_history: list[tuple[str, float]] = field(default_factory=list)
+    recent_candidate_code: str = ""
+    recent_candidate_score: float = 0.0
+    recent_candidate_margin: float = 0.0
+    face_quality: float = 0.0
+    unknown_streak: int = 0
 
 
 class CentroidTracker:

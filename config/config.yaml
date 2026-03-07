@@ -19,6 +19,18 @@ face:
   min_face_input_size: 320
   expand_ratio: 0.35
   match_threshold: 0.88
+  vote_window: 6
+  vote_min_count: 3
+  switch_min_count: 4
+  vote_min_score: 0.34
+  vote_candidate_threshold: 0.28
+  strong_match_threshold: 0.38
+  margin_threshold: 0.08
+  quality_threshold: 0.2
+  detector_accept_threshold: 0.8
+  release_unknown_frames: 6
+  support_ratio: 0.5
+  switch_support_ratio: 0.65
 rules:
   work_hours:
   - 08:00

@@ -58,6 +58,7 @@ class VideoWorker(QThread):
                     f"时间: {datetime.now().strftime('%H:%M:%S')} | "
                     f"帧: {status['frame_index']} | "
                     f"目标数: {status['track_count']} | "
+                    f"已识别: {status.get('recognized_track_count', 0)} | "
                     f"检测器: {status['detector']} | "
                     f"人脸库: {status['gallery_size']}"
                 )
