@@ -59,6 +59,7 @@ class MainWindow(QMainWindow):
         self.worker: VideoWorker | None = None
         self._current_pixmap: QPixmap | None = None
         self._current_image: QImage | None = None
+        self._current_raw_image: QImage | None = None
 
         self.setWindowTitle(self.config.get("app", {}).get("title", "办公区域视频监控系统 MVP"))
         self.resize(1600, 960)
@@ -310,6 +311,7 @@ class MainWindow(QMainWindow):
     def start_worker(self, source) -> None:
         self.stop_worker()
         self.worker = VideoWorker(self.pipeline, source)
+        self.worker.raw_frame_ready.connect(self.update_raw_frame)
         self.worker.frame_ready.connect(self.update_frame)
         self.worker.tracks_ready.connect(self.update_tracks)
         self.worker.alerts_ready.connect(self.update_alerts)
@@ -345,7 +347,7 @@ class MainWindow(QMainWindow):
     def open_region_editor(self) -> None:
         dialog = RegionEditorDialog(
             config_path=self.config_path,
-            current_image=self._current_image,
+            current_image=self._current_raw_image or self._current_image,
             on_saved=self.reload_regions,
             parent=self,
         )
@@ -360,6 +362,9 @@ class MainWindow(QMainWindow):
         self._current_image = image.copy()
         self._current_pixmap = QPixmap.fromImage(image)
         self._refresh_video_pixmap()
+
+    def update_raw_frame(self, image) -> None:
+        self._current_raw_image = image.copy()
 
     def update_tracks(self, tracks) -> None:
         self.track_table.setRowCount(len(tracks))

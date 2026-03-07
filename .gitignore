@@ -1,6 +1,8 @@
 __pycache__/
 *.pyc
+data/db/
 data/db/*.db
+data/snapshots/
 data/snapshots/*.jpg
 data/snapshots/*.png
 weights/

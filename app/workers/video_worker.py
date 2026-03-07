@@ -11,6 +11,7 @@ from app.config import normalize_video_source
 
 class VideoWorker(QThread):
     frame_ready = pyqtSignal(QImage)
+    raw_frame_ready = pyqtSignal(QImage)
     tracks_ready = pyqtSignal(object)
     alerts_ready = pyqtSignal(object)
     status_ready = pyqtSignal(str)
@@ -37,8 +38,10 @@ class VideoWorker(QThread):
             if not ok:
                 break
 
+            raw_image = self._to_qimage(frame)
             annotated, tracks, alerts, status = self.pipeline.process_frame(frame)
             image = self._to_qimage(annotated)
+            self.raw_frame_ready.emit(raw_image)
             self.frame_ready.emit(image)
             self.tracks_ready.emit(tracks)
             if alerts:
@@ -66,4 +69,3 @@ class VideoWorker(QThread):
         height, width, channels = rgb.shape
         bytes_per_line = channels * width
         return QImage(rgb.data, width, height, bytes_per_line, QImage.Format_RGB888).copy()
-
