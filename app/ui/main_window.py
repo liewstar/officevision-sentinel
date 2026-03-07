@@ -24,7 +24,9 @@ from PyQt5.QtWidgets import (
 )
 
 from app.config import load_yaml_config
+from app.ui.access_event_dialog import AccessEventDialog
 from app.ui.face_library_dialog import FaceLibraryDialog
+from app.ui.interaction_event_dialog import InteractionEventDialog
 from app.ui.region_editor_dialog import RegionEditorDialog
 from app.services.pipeline import SurveillancePipeline
 from app.workers.video_worker import VideoWorker
@@ -190,6 +192,12 @@ class MainWindow(QMainWindow):
         region_editor_button = QPushButton("区域绘制工具")
         region_editor_button.clicked.connect(self.open_region_editor)
 
+        access_event_button = QPushButton("出入记录")
+        access_event_button.clicked.connect(self.open_access_event_dialog)
+
+        interaction_event_button = QPushButton("人员交集记录")
+        interaction_event_button.clicked.connect(self.open_interaction_event_dialog)
+
         action_layout = QHBoxLayout()
         action_layout.setSpacing(10)
         action_layout.addWidget(open_video_button)
@@ -198,6 +206,8 @@ class MainWindow(QMainWindow):
         action_layout.addWidget(reload_gallery_button)
         action_layout.addWidget(manage_gallery_button)
         action_layout.addWidget(region_editor_button)
+        action_layout.addWidget(access_event_button)
+        action_layout.addWidget(interaction_event_button)
         action_layout.addStretch(1)
 
         metrics_layout = QHBoxLayout()
@@ -379,6 +389,20 @@ class MainWindow(QMainWindow):
             config_path=self.config_path,
             current_image=self._current_raw_image or self._current_image,
             on_saved=self.reload_regions,
+            parent=self,
+        )
+        dialog.exec_()
+
+    def open_access_event_dialog(self) -> None:
+        dialog = AccessEventDialog(
+            fetch_events=lambda: self.pipeline.list_recent_access_events(limit=200),
+            parent=self,
+        )
+        dialog.exec_()
+
+    def open_interaction_event_dialog(self) -> None:
+        dialog = InteractionEventDialog(
+            fetch_events=lambda: self.pipeline.list_recent_interaction_events(limit=200),
             parent=self,
         )
         dialog.exec_()

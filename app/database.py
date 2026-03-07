@@ -4,7 +4,7 @@ import sqlite3
 from pathlib import Path
 from threading import Lock
 
-from app.entities import AlertRecord, PersonProfile
+from app.entities import AccessEventRecord, AlertRecord, InteractionEventRecord, PersonProfile
 
 
 class DatabaseManager:
@@ -54,6 +54,36 @@ class DatabaseManager:
             person_type TEXT DEFAULT 'unknown',
             region_name TEXT DEFAULT '',
             snapshot_path TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS access_event (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            track_id INTEGER NOT NULL,
+            person_code TEXT DEFAULT '',
+            person_name TEXT DEFAULT '',
+            person_type TEXT DEFAULT 'unknown',
+            region_name TEXT DEFAULT '',
+            from_region TEXT DEFAULT '',
+            to_region TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS interaction_event (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_type TEXT NOT NULL,
+            region_name TEXT DEFAULT '',
+            track_id_a INTEGER NOT NULL,
+            track_id_b INTEGER NOT NULL,
+            person_code_a TEXT DEFAULT '',
+            person_name_a TEXT DEFAULT '',
+            person_type_a TEXT DEFAULT 'unknown',
+            person_code_b TEXT DEFAULT '',
+            person_name_b TEXT DEFAULT '',
+            person_type_b TEXT DEFAULT 'unknown',
+            duration_seconds INTEGER DEFAULT 0,
+            distance_px INTEGER DEFAULT 0,
             created_at TEXT NOT NULL
         );
         """
@@ -150,7 +180,86 @@ class DatabaseManager:
             )
             self._connection.commit()
 
+    def log_access_event(self, event: AccessEventRecord) -> None:
+        sql = """
+        INSERT INTO access_event (
+            event_type, track_id, person_code, person_name, person_type,
+            region_name, from_region, to_region, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        with self._lock:
+            self._connection.execute(
+                sql,
+                (
+                    event.event_type,
+                    event.track_id,
+                    event.person_code,
+                    event.person_name,
+                    event.person_type,
+                    event.region_name,
+                    event.from_region,
+                    event.to_region,
+                    event.created_at.isoformat(timespec="seconds"),
+                ),
+            )
+            self._connection.commit()
+
+    def list_recent_access_events(self, limit: int = 100) -> list[dict]:
+        sql = """
+        SELECT event_type, track_id, person_code, person_name, person_type,
+               region_name, from_region, to_region, created_at
+        FROM access_event
+        ORDER BY id DESC
+        LIMIT ?
+        """
+        with self._lock:
+            rows = self._connection.execute(sql, (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def log_interaction_event(self, event: InteractionEventRecord) -> None:
+        sql = """
+        INSERT INTO interaction_event (
+            event_type, region_name, track_id_a, track_id_b,
+            person_code_a, person_name_a, person_type_a,
+            person_code_b, person_name_b, person_type_b,
+            duration_seconds, distance_px, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+        with self._lock:
+            self._connection.execute(
+                sql,
+                (
+                    event.event_type,
+                    event.region_name,
+                    event.track_id_a,
+                    event.track_id_b,
+                    event.person_code_a,
+                    event.person_name_a,
+                    event.person_type_a,
+                    event.person_code_b,
+                    event.person_name_b,
+                    event.person_type_b,
+                    event.duration_seconds,
+                    event.distance_px,
+                    event.created_at.isoformat(timespec="seconds"),
+                ),
+            )
+            self._connection.commit()
+
+    def list_recent_interaction_events(self, limit: int = 100) -> list[dict]:
+        sql = """
+        SELECT event_type, region_name, track_id_a, track_id_b,
+               person_code_a, person_name_a, person_type_a,
+               person_code_b, person_name_b, person_type_b,
+               duration_seconds, distance_px, created_at
+        FROM interaction_event
+        ORDER BY id DESC
+        LIMIT ?
+        """
+        with self._lock:
+            rows = self._connection.execute(sql, (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
     def close(self) -> None:
         with self._lock:
             self._connection.close()
-

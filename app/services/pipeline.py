@@ -7,7 +7,9 @@ from pathlib import Path
 import cv2
 
 from app.algorithms.detector import build_person_detector
+from app.algorithms.access_events import AccessEventEngine
 from app.algorithms.face_recognition import build_face_recognizer
+from app.algorithms.interaction_events import InteractionEventEngine
 from app.algorithms.regions import RegionManager
 from app.algorithms.rules import BehaviorRuleEngine
 from app.algorithms.tracker import CentroidTracker, TrackState
@@ -34,6 +36,8 @@ class SurveillancePipeline:
         )
         self.face_recognizer = build_face_recognizer(self.config, self.people)
         self.region_manager = RegionManager(self.config.get("regions", []))
+        self.access_event_engine = AccessEventEngine(self.config, self.region_manager.by_name)
+        self.interaction_event_engine = InteractionEventEngine(self.config, self.region_manager.by_name)
         self.rule_engine = BehaviorRuleEngine(self.config, self.region_manager.by_name)
         self.db = DatabaseManager(self.config.get("storage", {}).get("db_path", "data/db/mvp_surveillance.db"))
         self.db.upsert_people(self.people)
@@ -58,11 +62,12 @@ class SurveillancePipeline:
         self.region_manager.draw_regions(annotated)
 
         detections = self.detector.detect(frame)
-        active_tracks, _ = self.tracker.update(detections, timestamp)
+        active_tracks, removed_tracks = self.tracker.update(detections, timestamp)
 
         self._apply_face_recognition(frame, active_tracks, timestamp)
 
         alerts: list[AlertRecord] = []
+        access_events = []
         for track in active_tracks:
             if track.face_bbox is not None:
                 region = self.region_manager.get_region_for_face(track.face_bbox, annotated.shape)
@@ -71,6 +76,14 @@ class SurveillancePipeline:
             elif track.face_misses > 3:
                 track.last_region = track.current_region
                 track.current_region = ""
+
+            for access_event in self.access_event_engine.evaluate_track(track, timestamp):
+                self.db.log_access_event(access_event)
+                access_events.append(access_event)
+
+        interaction_events = self.interaction_event_engine.evaluate_tracks(active_tracks, timestamp)
+        for interaction_event in interaction_events:
+            self.db.log_interaction_event(interaction_event)
 
         for track in active_tracks:
             self._draw_track(annotated, track, track.current_region)
@@ -92,12 +105,17 @@ class SurveillancePipeline:
                 self.db.log_alert(alert)
                 alerts.append(alert)
 
-        self.rule_engine.cleanup({track.track_id for track in active_tracks})
+        active_track_ids = {track.track_id for track in active_tracks}
+        self.rule_engine.cleanup(active_track_ids)
+        self.access_event_engine.cleanup(active_track_ids)
+        self.interaction_event_engine.cleanup(active_track_ids)
         status = {
             "frame_index": self.frame_index,
             "track_count": len(active_tracks),
             "detector": self.detector_name,
             "gallery_size": len(self.face_recognizer.gallery),
+            "access_event_count": len(access_events),
+            "interaction_event_count": len(interaction_events),
         }
         return annotated, active_tracks, alerts, status
 
@@ -107,8 +125,16 @@ class SurveillancePipeline:
     def reload_region_config(self) -> int:
         self.config = load_yaml_config(self.config_path)
         self.region_manager = RegionManager(self.config.get("regions", []))
+        self.access_event_engine = AccessEventEngine(self.config, self.region_manager.by_name)
+        self.interaction_event_engine = InteractionEventEngine(self.config, self.region_manager.by_name)
         self.rule_engine = BehaviorRuleEngine(self.config, self.region_manager.by_name)
         return len(self.region_manager.regions)
+
+    def list_recent_access_events(self, limit: int = 100) -> list[dict]:
+        return self.db.list_recent_access_events(limit=limit)
+
+    def list_recent_interaction_events(self, limit: int = 100) -> list[dict]:
+        return self.db.list_recent_interaction_events(limit=limit)
 
     def _load_people(self) -> list[PersonProfile]:
         face_config = self.config.get("face", {})

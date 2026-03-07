@@ -61,6 +61,36 @@ class AlertRecord:
 
 
 @dataclass(slots=True)
+class AccessEventRecord:
+    event_type: str
+    track_id: int
+    region_name: str
+    from_region: str = ""
+    to_region: str = ""
+    person_code: str = ""
+    person_name: str = "未知人员"
+    person_type: str = "unknown"
+    created_at: datetime = field(default_factory=datetime.now)
+
+
+@dataclass(slots=True)
+class InteractionEventRecord:
+    event_type: str
+    region_name: str
+    track_id_a: int
+    track_id_b: int
+    person_code_a: str = ""
+    person_name_a: str = "未知人员"
+    person_type_a: str = "unknown"
+    person_code_b: str = ""
+    person_name_b: str = "未知人员"
+    person_type_b: str = "unknown"
+    duration_seconds: int = 0
+    distance_px: int = 0
+    created_at: datetime = field(default_factory=datetime.now)
+
+
+@dataclass(slots=True)
 class FaceMatchResult:
     matched: bool
     score: float = 0.0
