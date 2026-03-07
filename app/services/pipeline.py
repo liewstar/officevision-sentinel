@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 
 from app.algorithms.detector import build_person_detector
-from app.algorithms.face_recognition import SimpleFaceRecognizer
+from app.algorithms.face_recognition import build_face_recognizer
 from app.algorithms.regions import RegionManager
 from app.algorithms.rules import BehaviorRuleEngine
 from app.algorithms.tracker import CentroidTracker, TrackState
@@ -32,11 +32,7 @@ class SurveillancePipeline:
             max_distance=int(tracker_config.get("max_distance", 90)),
             max_missed=int(tracker_config.get("max_missed", 20)),
         )
-        face_config = self.config.get("face", {})
-        self.face_recognizer = SimpleFaceRecognizer(
-            self.people,
-            match_threshold=float(face_config.get("match_threshold", 0.88)),
-        )
+        self.face_recognizer = build_face_recognizer(self.config, self.people)
         self.region_manager = RegionManager(self.config.get("regions", []))
         self.rule_engine = BehaviorRuleEngine(self.config, self.region_manager.by_name)
         self.db = DatabaseManager(self.config.get("storage", {}).get("db_path", "data/db/mvp_surveillance.db"))
@@ -51,10 +47,7 @@ class SurveillancePipeline:
 
     def reload_face_gallery(self) -> int:
         self.people = self._load_people()
-        self.face_recognizer = SimpleFaceRecognizer(
-            self.people,
-            match_threshold=float(self.config.get("face", {}).get("match_threshold", 0.88)),
-        )
+        self.face_recognizer = build_face_recognizer(self.config, self.people)
         self.db.upsert_people(self.people)
         return len(self.face_recognizer.gallery)
 
