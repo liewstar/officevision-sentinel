@@ -10,7 +10,7 @@ tracker:
   max_distance: 90
   max_missed: 20
 face:
-  backend: auto
+  backend: multiscale_sface
   people_config: config/people.yaml
   model_dir: weights/opencv_face
   cosine_threshold: 0.3
@@ -19,6 +19,19 @@ face:
   min_face_input_size: 320
   expand_ratio: 0.35
   match_threshold: 0.88
+  runtime_scale_factors:
+  - 1.0
+  - 1.12
+  - 1.28
+  gallery_scale_factors:
+  - 1.0
+  - 1.18
+  - 1.35
+  scale_weights:
+  - 0.64
+  - 0.24
+  - 0.12
+  quality_weight_power: 1.2
   vote_window: 6
   vote_min_count: 3
   switch_min_count: 4

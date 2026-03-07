@@ -60,6 +60,7 @@ class VideoWorker(QThread):
                     f"目标数: {status['track_count']} | "
                     f"已识别: {status.get('recognized_track_count', 0)} | "
                     f"检测器: {status['detector']} | "
+                    f"识别后端: {status.get('face_backend', '-')} | "
                     f"人脸库: {status['gallery_size']}"
                 )
                 self.status_ready.emit(status_text)

@@ -122,6 +122,7 @@ class SurveillancePipeline:
             "frame_index": self.frame_index,
             "track_count": len(active_tracks),
             "detector": self.detector_name,
+            "face_backend": self.face_recognizer.name,
             "gallery_size": len(self.face_recognizer.gallery),
             "access_event_count": len(access_events),
             "interaction_event_count": len(interaction_events),

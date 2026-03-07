@@ -335,6 +335,240 @@ class OpenCVSFaceRecognizer(BaseFaceRecognizer):
         return path
 
 
+class OpenCVMultiScaleFusionRecognizer(OpenCVSFaceRecognizer):
+    def __init__(
+        self,
+        people: list[PersonProfile],
+        model_dir: str = "weights/opencv_face",
+        cosine_threshold: float = 0.30,
+        detector_score_threshold: float = 0.80,
+        nms_threshold: float = 0.30,
+        min_face_input_size: int = 320,
+        expand_ratio: float = 0.35,
+        runtime_scale_factors: list[float] | None = None,
+        gallery_scale_factors: list[float] | None = None,
+        scale_weights: list[float] | None = None,
+        quality_weight_power: float = 1.2,
+    ) -> None:
+        self.runtime_scale_factors = self._normalize_scale_factors(runtime_scale_factors or [1.0, 1.12, 1.28])
+        self.gallery_scale_factors = self._normalize_scale_factors(
+            gallery_scale_factors or self.runtime_scale_factors
+        )
+        self.runtime_scale_weights = self._normalize_scale_weights(
+            scale_weights or [0.64, 0.24, 0.12],
+            len(self.runtime_scale_factors),
+        )
+        self.gallery_scale_weights = self._normalize_scale_weights(
+            scale_weights or [0.64, 0.24, 0.12],
+            len(self.gallery_scale_factors),
+        )
+        self.quality_weight_power = max(0.0, float(quality_weight_power))
+        super().__init__(
+            people,
+            model_dir=model_dir,
+            cosine_threshold=cosine_threshold,
+            detector_score_threshold=detector_score_threshold,
+            nms_threshold=nms_threshold,
+            min_face_input_size=min_face_input_size,
+            expand_ratio=expand_ratio,
+        )
+        self.name = "opencv-sface-multiscale"
+
+    def reload_gallery(self) -> None:
+        gallery: dict[str, list[np.ndarray]] = {}
+        for person in self.people.values():
+            embeddings: list[np.ndarray] = []
+            for image_path in person.face_images:
+                image = safe_imread(image_path)
+                if image is None or image.size == 0:
+                    continue
+                candidate = self._detect_best_face(image)
+                if candidate is None:
+                    continue
+                embedding = self._extract_multiscale_feature(
+                    candidate["image"],
+                    candidate["face"],
+                    self.gallery_scale_factors,
+                    self.gallery_scale_weights,
+                )
+                if embedding is not None:
+                    embeddings.append(embedding)
+            if embeddings:
+                gallery[person.person_code] = embeddings
+        self._set_gallery(gallery)
+
+    def recognize(self, frame: np.ndarray, bbox: tuple[int, int, int, int]) -> FaceMatchResult:
+        roi, offset = self._extract_search_roi(frame, bbox)
+        if roi is None:
+            return FaceMatchResult(matched=False)
+
+        candidate = self._detect_best_face(roi)
+        if candidate is None:
+            return FaceMatchResult(matched=False)
+
+        detector_score = float(candidate["face"][4]) if len(candidate["face"]) > 4 else 0.0
+        quality_score = self._estimate_face_quality(
+            candidate["image"],
+            tuple(int(value) for value in candidate["face"][:4]),
+        )
+        face_bbox = self._convert_face_bbox(candidate["face"], candidate["scale"], offset)
+        if not self.gallery:
+            return FaceMatchResult(
+                matched=False,
+                face_bbox=face_bbox,
+                detector_score=detector_score,
+                quality_score=quality_score,
+            )
+
+        embedding = self._extract_multiscale_feature(
+            candidate["image"],
+            candidate["face"],
+            self.runtime_scale_factors,
+            self.runtime_scale_weights,
+        )
+        if embedding is None:
+            return FaceMatchResult(
+                matched=False,
+                face_bbox=face_bbox,
+                detector_score=detector_score,
+                quality_score=quality_score,
+            )
+
+        best_code, best_score, second_best_score = self._match_embedding(embedding)
+        candidate_person = self.people.get(best_code) if best_code else None
+        matched = bool(best_code and best_score >= self.cosine_threshold)
+        person = candidate_person if matched else None
+        return FaceMatchResult(
+            matched=matched,
+            score=best_score,
+            person=person,
+            face_bbox=face_bbox,
+            candidate_person=candidate_person,
+            second_best_score=second_best_score,
+            detector_score=detector_score,
+            quality_score=quality_score,
+        )
+
+    def _extract_multiscale_feature(
+        self,
+        image: np.ndarray,
+        face: np.ndarray,
+        scale_factors: list[float],
+        scale_weights: list[float],
+    ) -> np.ndarray | None:
+        base_face_rect = tuple(int(value) for value in face[:4])
+        weighted_embeddings: list[tuple[np.ndarray, float]] = []
+
+        base_embedding = self._extract_feature(image, face)
+        if base_embedding is not None:
+            base_quality = self._estimate_face_quality(image, base_face_rect)
+            weighted_embeddings.append(
+                (
+                    base_embedding,
+                    self._quality_weight(scale_weights[0], base_quality),
+                )
+            )
+
+        for scale_index, scale_factor in enumerate(scale_factors[1:], start=1):
+            crop = self._crop_face_context(image, base_face_rect, scale_factor)
+            if crop is None or crop.size == 0:
+                continue
+
+            candidate = self._detect_best_face(crop)
+            if candidate is None:
+                continue
+
+            embedding = self._extract_feature(candidate["image"], candidate["face"])
+            if embedding is None:
+                continue
+
+            quality = self._estimate_face_quality(
+                candidate["image"],
+                tuple(int(value) for value in candidate["face"][:4]),
+            )
+            weighted_embeddings.append(
+                (
+                    embedding,
+                    self._quality_weight(scale_weights[scale_index], quality),
+                )
+            )
+
+        if not weighted_embeddings:
+            return None
+
+        return self._fuse_embeddings(weighted_embeddings)
+
+    def _crop_face_context(
+        self,
+        image: np.ndarray,
+        face_rect: tuple[int, int, int, int],
+        scale_factor: float,
+    ) -> np.ndarray | None:
+        x, y, width, height = face_rect
+        image_height, image_width = image.shape[:2]
+        center_x = x + width / 2
+        center_y = y + height / 2
+
+        target_width = width * scale_factor
+        target_height = height * scale_factor
+        left = int(round(center_x - target_width / 2))
+        right = int(round(center_x + target_width / 2))
+        top = int(round(center_y - target_height * 0.58))
+        bottom = int(round(center_y + target_height * 0.42))
+
+        left = max(0, left)
+        top = max(0, top)
+        right = min(image_width, right)
+        bottom = min(image_height, bottom)
+        if right <= left or bottom <= top:
+            return None
+        return image[top:bottom, left:right]
+
+    def _fuse_embeddings(self, weighted_embeddings: list[tuple[np.ndarray, float]]) -> np.ndarray | None:
+        total_weight = sum(weight for _, weight in weighted_embeddings)
+        if total_weight <= 0:
+            return weighted_embeddings[0][0] if weighted_embeddings else None
+
+        fused = sum(embedding * weight for embedding, weight in weighted_embeddings) / total_weight
+        norm = np.linalg.norm(fused)
+        if norm == 0:
+            return None
+        return (fused / norm).astype("float32")
+
+    def _quality_weight(self, base_weight: float, quality_score: float) -> float:
+        stable_quality = max(0.15, min(1.0, quality_score))
+        return float(base_weight) * (stable_quality ** self.quality_weight_power)
+
+    def _normalize_scale_factors(self, values: list[float]) -> list[float]:
+        scale_factors: list[float] = []
+        seen: set[float] = set()
+        for raw_value in values:
+            try:
+                value = round(max(1.0, float(raw_value)), 3)
+            except (TypeError, ValueError):
+                continue
+            if value in seen:
+                continue
+            seen.add(value)
+            scale_factors.append(value)
+        if not scale_factors:
+            return [1.0]
+        if scale_factors[0] != 1.0:
+            scale_factors.insert(0, 1.0)
+        return scale_factors
+
+    def _normalize_scale_weights(self, values: list[float], target_length: int) -> list[float]:
+        weights = [max(0.0, float(value)) for value in values[:target_length]]
+        if not weights:
+            weights = [1.0]
+        while len(weights) < target_length:
+            weights.append(weights[-1])
+        if sum(weights) <= 0:
+            return [1.0 for _ in range(target_length)]
+        total = sum(weights)
+        return [value / total for value in weights]
+
+
 class SimpleFaceRecognizer(BaseFaceRecognizer):
     def __init__(self, people: list[PersonProfile], match_threshold: float = 0.88) -> None:
         super().__init__(people)
@@ -438,7 +672,27 @@ def build_face_recognizer(config: dict, people: list[PersonProfile]) -> BaseFace
     face_config = config.get("face", {})
     backend = face_config.get("backend", "auto")
 
-    if backend in {"auto", "opencv_sface"}:
+    if backend in {"auto", "multiscale_sface"}:
+        try:
+            return OpenCVMultiScaleFusionRecognizer(
+                people,
+                model_dir=face_config.get("model_dir", "weights/opencv_face"),
+                cosine_threshold=float(face_config.get("cosine_threshold", 0.30)),
+                detector_score_threshold=float(face_config.get("detector_score_threshold", 0.80)),
+                nms_threshold=float(face_config.get("nms_threshold", 0.30)),
+                min_face_input_size=int(face_config.get("min_face_input_size", 320)),
+                expand_ratio=float(face_config.get("expand_ratio", 0.35)),
+                runtime_scale_factors=face_config.get("runtime_scale_factors", [1.0, 1.12, 1.28]),
+                gallery_scale_factors=face_config.get("gallery_scale_factors", [1.0, 1.18, 1.35]),
+                scale_weights=face_config.get("scale_weights", [0.64, 0.24, 0.12]),
+                quality_weight_power=float(face_config.get("quality_weight_power", 1.2)),
+            )
+        except Exception as exc:
+            logger.warning("多尺度 SFace 初始化失败，回退到单尺度 SFace: %s", exc)
+            if backend == "multiscale_sface":
+                logger.warning("由于已显式指定多尺度后端，当前继续尝试标准 SFace 后端")
+
+    if backend in {"auto", "opencv_sface", "multiscale_sface"}:
         try:
             return OpenCVSFaceRecognizer(
                 people,
