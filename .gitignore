@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+data/db/*.db
+data/snapshots/*.jpg
+data/snapshots/*.png
+weights/
+*.pt
+run_*.log
+data/faces/*/*
+!data/faces/README.md
