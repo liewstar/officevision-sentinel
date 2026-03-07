@@ -70,6 +70,37 @@ class RegionManager:
         candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return candidates[0][2]
 
+    def get_region_for_face(
+        self,
+        face_bbox: tuple[int, int, int, int],
+        frame_shape: tuple[int, int, int],
+    ) -> Region | None:
+        x1, y1, x2, y2 = face_bbox
+        face_center = ((x1 + x2) // 2, (y1 + y2) // 2)
+        chin_point = ((x1 + x2) // 2, y2)
+        candidates: list[tuple[int, float, Region]] = []
+
+        for region in self.regions:
+            polygon = self._to_absolute_polygon(region, frame_shape)
+            center_inside = self._point_in_polygon(face_center, polygon)
+            chin_inside = self._point_in_polygon(chin_point, polygon)
+            overlap_ratio = self._bbox_overlap_ratio(face_bbox, polygon, frame_shape)
+
+            if not center_inside and not chin_inside and overlap_ratio < 0.01:
+                continue
+
+            score = region.priority * 1000
+            score += 220 if center_inside else 0
+            score += 120 if chin_inside else 0
+            score += int(overlap_ratio * 100)
+            candidates.append((score, overlap_ratio, region))
+
+        if not candidates:
+            return None
+
+        candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return candidates[0][2]
+
     def draw_regions(self, frame) -> None:
         for region in self.regions:
             polygon = self._to_absolute_polygon(region, frame.shape)

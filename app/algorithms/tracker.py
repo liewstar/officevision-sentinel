@@ -23,6 +23,10 @@ class TrackState:
     current_region: str = ""
     last_region: str = ""
     last_recognition_at: datetime | None = None
+    face_bbox: tuple[int, int, int, int] | None = None
+    face_score: float = 0.0
+    face_misses: int = 0
+    face_trail: list[tuple[int, int]] = field(default_factory=list)
 
 
 class CentroidTracker:
@@ -113,4 +117,3 @@ class CentroidTracker:
         track.trail.append(detection.center)
         if len(track.trail) > 40:
             track.trail.pop(0)
-

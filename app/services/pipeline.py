@@ -60,14 +60,20 @@ class SurveillancePipeline:
         detections = self.detector.detect(frame)
         active_tracks, _ = self.tracker.update(detections, timestamp)
 
+        self._apply_face_recognition(frame, active_tracks, timestamp)
+
         alerts: list[AlertRecord] = []
         for track in active_tracks:
-            region = self.region_manager.get_region_for_target(track.bbox, annotated.shape)
-            track.last_region = track.current_region
-            track.current_region = region.name if region else ""
+            if track.face_bbox is not None:
+                region = self.region_manager.get_region_for_face(track.face_bbox, annotated.shape)
+                track.last_region = track.current_region
+                track.current_region = region.name if region else ""
+            elif track.face_misses > 3:
+                track.last_region = track.current_region
+                track.current_region = ""
 
-            self._maybe_recognize_identity(frame, track, region, timestamp)
-            self._draw_track(annotated, track, region.name if region else "")
+        for track in active_tracks:
+            self._draw_track(annotated, track, track.current_region)
 
             if self.frame_index % self.track_log_interval == 0:
                 self.db.log_track_event(
@@ -77,7 +83,7 @@ class SurveillancePipeline:
                     person_name=track.person_name,
                     person_type=track.person_type,
                     region_name=track.current_region,
-                    bbox=track.bbox,
+                    bbox=self._get_log_bbox(track),
                     event_time=timestamp.isoformat(timespec="seconds"),
                 )
 
@@ -121,42 +127,161 @@ class SurveillancePipeline:
             for item in items
         ]
 
-    def _maybe_recognize_identity(self, frame, track: TrackState, region, timestamp: datetime) -> None:
-        if track.person_type != "unknown":
-            return
-        if track.last_recognition_at is not None and (timestamp - track.last_recognition_at).total_seconds() < 1.0:
-            return
-        if region is not None and region.region_type not in {"entry", "office", "restricted"}:
+    def _apply_face_recognition(self, frame, active_tracks: list[TrackState], timestamp: datetime) -> None:
+        candidate_results: list[tuple[float, float, TrackState, object]] = []
+        for track in active_tracks:
+            track.face_bbox = None
+            track.face_score = 0.0
+
+            result = self.face_recognizer.recognize(frame, track.bbox)
+            track.last_recognition_at = timestamp
+            if result.face_bbox is None:
+                track.face_misses += 1
+                continue
+
+            association_score = self._score_face_track_association(track.bbox, result.face_bbox)
+            if association_score is None:
+                track.face_misses += 1
+                continue
+
+            candidate_results.append((association_score, result.score, track, result))
+
+        if not candidate_results:
             return
 
-        result = self.face_recognizer.recognize(frame, track.bbox)
-        track.last_recognition_at = timestamp
-        if not result.matched or result.person is None:
-            return
+        used_tracks: set[int] = set()
+        used_faces: list[tuple[int, int, int, int]] = []
+        candidate_results.sort(key=lambda item: (item[0], item[1]), reverse=True)
 
-        track.person_code = result.person.person_code
-        track.person_name = result.person.name
-        track.person_type = result.person.person_type
+        for association_score, match_score, track, result in candidate_results:
+            if track.track_id in used_tracks:
+                continue
+            if any(self._bbox_iou(result.face_bbox, used_face) > 0.45 for used_face in used_faces):
+                continue
+
+            track.face_bbox = result.face_bbox
+            track.face_misses = 0
+            self._append_face_trail(track, result.face_bbox)
+
+            if track.person_type == "unknown":
+                if result.matched and result.person is not None:
+                    track.person_code = result.person.person_code
+                    track.person_name = result.person.name
+                    track.person_type = result.person.person_type
+                    track.face_score = match_score
+            elif result.matched and result.person is not None and result.person.person_code == track.person_code:
+                track.face_score = match_score
+
+            used_tracks.add(track.track_id)
+            used_faces.append(result.face_bbox)
+
+    def _score_face_track_association(
+        self,
+        track_bbox: tuple[int, int, int, int],
+        face_bbox: tuple[int, int, int, int],
+    ) -> float | None:
+        tx1, ty1, tx2, ty2 = track_bbox
+        fx1, fy1, fx2, fy2 = face_bbox
+        track_width = max(1, tx2 - tx1)
+        track_height = max(1, ty2 - ty1)
+        face_width = max(1, fx2 - fx1)
+        face_height = max(1, fy2 - fy1)
+        face_area = face_width * face_height
+
+        face_center_x = (fx1 + fx2) / 2
+        face_center_y = (fy1 + fy2) / 2
+        track_center_x = (tx1 + tx2) / 2
+        expected_face_y = ty1 + track_height * 0.36
+
+        if not (tx1 - track_width * 0.05 <= face_center_x <= tx2 + track_width * 0.05):
+            return None
+        if not (ty1 <= face_center_y <= ty1 + track_height * 0.68):
+            return None
+
+        contain_ratio = self._intersection_area(track_bbox, face_bbox) / max(1, face_area)
+        if contain_ratio < 0.88:
+            return None
+
+        face_height_ratio = face_height / track_height
+        face_width_ratio = face_width / track_width
+        if not (0.08 <= face_height_ratio <= 0.82):
+            return None
+        if not (0.06 <= face_width_ratio <= 0.78):
+            return None
+
+        dx = abs(face_center_x - track_center_x) / max(1.0, track_width * 0.6)
+        dy = abs(face_center_y - expected_face_y) / max(1.0, track_height * 0.45)
+        spatial_score = max(0.0, 1.0 - (dx * 0.55 + dy * 0.45))
+        return spatial_score + contain_ratio * 0.25
+
+    def _intersection_area(
+        self,
+        bbox_a: tuple[int, int, int, int],
+        bbox_b: tuple[int, int, int, int],
+    ) -> int:
+        ax1, ay1, ax2, ay2 = bbox_a
+        bx1, by1, bx2, by2 = bbox_b
+        inter_x1 = max(ax1, bx1)
+        inter_y1 = max(ay1, by1)
+        inter_x2 = min(ax2, bx2)
+        inter_y2 = min(ay2, by2)
+        if inter_x2 <= inter_x1 or inter_y2 <= inter_y1:
+            return 0
+        return (inter_x2 - inter_x1) * (inter_y2 - inter_y1)
+
+    def _bbox_iou(
+        self,
+        bbox_a: tuple[int, int, int, int],
+        bbox_b: tuple[int, int, int, int],
+    ) -> float:
+        intersection = self._intersection_area(bbox_a, bbox_b)
+        if intersection <= 0:
+            return 0.0
+        ax1, ay1, ax2, ay2 = bbox_a
+        bx1, by1, bx2, by2 = bbox_b
+        area_a = max(1, (ax2 - ax1) * (ay2 - ay1))
+        area_b = max(1, (bx2 - bx1) * (by2 - by1))
+        return intersection / max(1.0, area_a + area_b - intersection)
 
     def _draw_track(self, frame, track: TrackState, region_name: str) -> None:
-        x1, y1, x2, y2 = track.bbox
         color = (0, 220, 0) if track.person_type == "employee" else (0, 180, 255)
         if track.person_type == "unknown":
             color = (0, 0, 255)
-        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-        label = f"T{track.track_id} {track.person_name}"
-        if region_name:
-            label += f" | {region_name}"
-        draw_text(
-            frame,
-            label,
-            (x1 + 2, max(4, y1 - 34)),
-            color=color,
-            font_size=24,
-            background_color=(255, 255, 255),
-        )
-        for start, end in zip(track.trail[:-1], track.trail[1:]):
+
+        if track.face_bbox is not None:
+            fx1, fy1, fx2, fy2 = track.face_bbox
+            cv2.rectangle(frame, (fx1, fy1), (fx2, fy2), color, 2)
+
+            face_label = f"T{track.track_id} {track.person_name}"
+            if region_name:
+                face_label += f" | {region_name}"
+            if track.face_score > 0:
+                similarity_percent = max(0, min(100, int(round(track.face_score * 100))))
+                face_label += f" | 相似度{similarity_percent}%"
+
+            draw_text(
+                frame,
+                face_label,
+                (fx1 + 2, max(4, fy1 - 34)),
+                color=color,
+                font_size=22,
+                background_color=(255, 255, 255),
+            )
+
+        for start, end in zip(track.face_trail[:-1], track.face_trail[1:]):
             cv2.line(frame, start, end, color, 2)
+
+    def _append_face_trail(self, track: TrackState, face_bbox: tuple[int, int, int, int]) -> None:
+        fx1, fy1, fx2, fy2 = face_bbox
+        face_center = ((fx1 + fx2) // 2, (fy1 + fy2) // 2)
+        track.face_trail.append(face_center)
+        if len(track.face_trail) > 40:
+            track.face_trail.pop(0)
+
+    def _get_log_bbox(self, track: TrackState) -> tuple[int, int, int, int]:
+        if track.face_bbox is not None:
+            return track.face_bbox
+        return track.bbox
 
     def _save_snapshot(
         self,

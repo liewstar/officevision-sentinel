@@ -57,6 +57,7 @@ class MainWindow(QMainWindow):
         self.config = load_yaml_config(config_path)
         self.pipeline = SurveillancePipeline(config_path=config_path)
         self.worker: VideoWorker | None = None
+        self._worker_token = 0
         self._current_pixmap: QPixmap | None = None
         self._current_image: QImage | None = None
         self._current_raw_image: QImage | None = None
@@ -74,7 +75,7 @@ class MainWindow(QMainWindow):
         self.video_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
         self.track_table = QTableWidget(0, 5)
-        self.track_table.setHorizontalHeaderLabels(["轨迹ID", "姓名", "人员类型", "当前区域", "位置框"])
+        self.track_table.setHorizontalHeaderLabels(["轨迹ID", "姓名", "人员类型", "当前区域", "人脸框"])
         self._setup_track_table()
 
         self.alert_table = QTableWidget(0, 5)
@@ -310,24 +311,53 @@ class MainWindow(QMainWindow):
 
     def start_worker(self, source) -> None:
         self.stop_worker()
+        self._worker_token += 1
+        worker_token = self._worker_token
         self.worker = VideoWorker(self.pipeline, source)
-        self.worker.raw_frame_ready.connect(self.update_raw_frame)
-        self.worker.frame_ready.connect(self.update_frame)
-        self.worker.tracks_ready.connect(self.update_tracks)
-        self.worker.alerts_ready.connect(self.update_alerts)
-        self.worker.status_ready.connect(self.statusBar().showMessage)
-        self.worker.error_occurred.connect(self.show_error)
+        self.worker.raw_frame_ready.connect(
+            lambda image, token=worker_token: self._dispatch_worker_signal(token, self.update_raw_frame, image)
+        )
+        self.worker.frame_ready.connect(
+            lambda image, token=worker_token: self._dispatch_worker_signal(token, self.update_frame, image)
+        )
+        self.worker.tracks_ready.connect(
+            lambda tracks, token=worker_token: self._dispatch_worker_signal(token, self.update_tracks, tracks)
+        )
+        self.worker.alerts_ready.connect(
+            lambda alerts, token=worker_token: self._dispatch_worker_signal(token, self.update_alerts, alerts)
+        )
+        self.worker.status_ready.connect(
+            lambda message, token=worker_token: self._dispatch_worker_signal(token, self.statusBar().showMessage, message)
+        )
+        self.worker.error_occurred.connect(
+            lambda message, token=worker_token: self._dispatch_worker_signal(token, self.show_error, message)
+        )
         self.worker.start()
+        self.statusBar().showMessage(f"正在启动：{self._format_source(source)}")
         self.source_label.setText(f"当前源：{self._format_source(source)}")
         self.source_label.setToolTip(str(source))
 
     def stop_worker(self) -> None:
-        if self.worker is not None:
-            self.worker.stop()
-            self.worker = None
+        self._worker_token += 1
+        worker = self.worker
+        self.worker = None
+        if worker is not None:
+            worker.stop()
+            worker.deleteLater()
             self.statusBar().showMessage("视频处理已停止")
+        self._current_pixmap = None
+        self._current_image = None
+        self._current_raw_image = None
+        self.video_label.clear()
+        self.video_label.setText("视频处理已停止")
+        self.track_table.setRowCount(0)
         self.source_label.setText("当前源：未启动")
         self.source_label.setToolTip("当前源：未启动")
+
+    def _dispatch_worker_signal(self, token: int, callback, *args) -> None:
+        if token != self._worker_token:
+            return
+        callback(*args)
 
     def reload_face_gallery(self) -> None:
         gallery_size = self.pipeline.reload_face_gallery()
@@ -369,7 +399,10 @@ class MainWindow(QMainWindow):
     def update_tracks(self, tracks) -> None:
         self.track_table.setRowCount(len(tracks))
         for row, track in enumerate(tracks):
-            bbox_text = f"({track.bbox[0]},{track.bbox[1]})-({track.bbox[2]},{track.bbox[3]})"
+            if track.face_bbox is not None:
+                bbox_text = f"({track.face_bbox[0]},{track.face_bbox[1]})-({track.face_bbox[2]},{track.face_bbox[3]})"
+            else:
+                bbox_text = "-"
             values = [
                 f"T{track.track_id}",
                 track.person_name,

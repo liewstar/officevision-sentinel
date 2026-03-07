@@ -103,9 +103,6 @@ class OpenCVSFaceRecognizer(BaseFaceRecognizer):
         self.gallery = gallery
 
     def recognize(self, frame: np.ndarray, bbox: tuple[int, int, int, int]) -> FaceMatchResult:
-        if not self.gallery:
-            return FaceMatchResult(matched=False)
-
         roi, offset = self._extract_search_roi(frame, bbox)
         if roi is None:
             return FaceMatchResult(matched=False)
@@ -114,9 +111,13 @@ class OpenCVSFaceRecognizer(BaseFaceRecognizer):
         if candidate is None:
             return FaceMatchResult(matched=False)
 
+        face_bbox = self._convert_face_bbox(candidate["face"], candidate["scale"], offset)
+        if not self.gallery:
+            return FaceMatchResult(matched=False, face_bbox=face_bbox)
+
         embedding = self._extract_feature(candidate["image"], candidate["face"])
         if embedding is None:
-            return FaceMatchResult(matched=False)
+            return FaceMatchResult(matched=False, face_bbox=face_bbox)
 
         best_code = ""
         best_score = -1.0
@@ -126,7 +127,6 @@ class OpenCVSFaceRecognizer(BaseFaceRecognizer):
                 best_score = score
                 best_code = person_code
 
-        face_bbox = self._convert_face_bbox(candidate["face"], candidate["scale"], offset)
         if not best_code or best_score < self.cosine_threshold:
             return FaceMatchResult(matched=False, score=best_score, face_bbox=face_bbox)
 
@@ -275,9 +275,6 @@ class SimpleFaceRecognizer(BaseFaceRecognizer):
         self.gallery = gallery
 
     def recognize(self, frame: np.ndarray, bbox: tuple[int, int, int, int]) -> FaceMatchResult:
-        if not self.gallery:
-            return FaceMatchResult(matched=False)
-
         x1, y1, x2, y2 = bbox
         height, width = frame.shape[:2]
         x1 = max(0, x1)
@@ -295,10 +292,14 @@ class SimpleFaceRecognizer(BaseFaceRecognizer):
 
         face = max(faces, key=lambda item: item[2] * item[3])
         fx, fy, fw, fh = [int(value) for value in face]
+        face_bbox = (x1 + fx, y1 + fy, x1 + fx + fw, y1 + fy + fh)
+        if not self.gallery:
+            return FaceMatchResult(matched=False, face_bbox=face_bbox)
+
         face_crop = roi[fy : fy + fh, fx : fx + fw]
         embedding = self._extract_embedding(face_crop)
         if embedding is None:
-            return FaceMatchResult(matched=False)
+            return FaceMatchResult(matched=False, face_bbox=face_bbox)
 
         best_code = ""
         best_score = -1.0
@@ -308,7 +309,6 @@ class SimpleFaceRecognizer(BaseFaceRecognizer):
                 best_score = score
                 best_code = person_code
 
-        face_bbox = (x1 + fx, y1 + fy, x1 + fx + fw, y1 + fy + fh)
         if not best_code or best_score < self.match_threshold:
             return FaceMatchResult(matched=False, score=best_score, face_bbox=face_bbox)
 
