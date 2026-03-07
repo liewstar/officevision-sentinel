@@ -260,6 +260,96 @@ class DatabaseManager:
             rows = self._connection.execute(sql, (limit,)).fetchall()
         return [dict(row) for row in rows]
 
+    def list_person_archives(self, limit: int = 200) -> list[dict]:
+        sql = """
+        SELECT
+            p.person_code,
+            p.name,
+            p.person_type,
+            p.department,
+            p.position,
+            p.remark,
+            (
+                SELECT MAX(ae.created_at)
+                FROM access_event ae
+                WHERE ae.person_code = p.person_code AND ae.event_type = 'enter'
+            ) AS last_enter_time,
+            (
+                SELECT MAX(ae.created_at)
+                FROM access_event ae
+                WHERE ae.person_code = p.person_code AND ae.event_type = 'exit'
+            ) AS last_exit_time,
+            (
+                SELECT MAX(te.event_time)
+                FROM track_event te
+                WHERE te.person_code = p.person_code
+            ) AS last_seen_time,
+            (
+                SELECT COUNT(1)
+                FROM alert_record ar
+                WHERE ar.person_code = p.person_code
+            ) AS alert_count
+        FROM person_profile p
+        ORDER BY p.person_type, p.name
+        LIMIT ?
+        """
+        with self._lock:
+            rows = self._connection.execute(sql, (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_daily_access_summary(self, limit: int = 200) -> list[dict]:
+        sql = """
+        SELECT
+            substr(created_at, 1, 10) AS stat_date,
+            person_code,
+            person_name,
+            person_type,
+            SUM(CASE WHEN event_type = 'enter' THEN 1 ELSE 0 END) AS enter_count,
+            SUM(CASE WHEN event_type = 'exit' THEN 1 ELSE 0 END) AS exit_count,
+            MAX(CASE WHEN event_type = 'enter' THEN created_at ELSE '' END) AS latest_enter_time,
+            MAX(CASE WHEN event_type = 'exit' THEN created_at ELSE '' END) AS latest_exit_time
+        FROM access_event
+        GROUP BY substr(created_at, 1, 10), person_code, person_name, person_type
+        ORDER BY stat_date DESC, person_name ASC
+        LIMIT ?
+        """
+        with self._lock:
+            rows = self._connection.execute(sql, (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_recent_alert_records(self, limit: int = 200) -> list[dict]:
+        sql = """
+        SELECT created_at, alert_level, alert_code, description,
+               person_name, person_type, region_name, snapshot_path
+        FROM alert_record
+        ORDER BY id DESC
+        LIMIT ?
+        """
+        with self._lock:
+            rows = self._connection.execute(sql, (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def list_region_dwell_summary(self, limit: int = 200) -> list[dict]:
+        sql = """
+        SELECT
+            COALESCE(NULLIF(person_code, ''), 'unknown') AS person_code,
+            person_name,
+            person_type,
+            region_name,
+            MIN(event_time) AS first_seen_time,
+            MAX(event_time) AS last_seen_time,
+            COUNT(1) AS sample_count,
+            CAST((julianday(MAX(event_time)) - julianday(MIN(event_time))) * 86400 AS INTEGER) AS span_seconds
+        FROM track_event
+        WHERE region_name <> ''
+        GROUP BY COALESCE(NULLIF(person_code, ''), 'unknown'), person_name, person_type, region_name
+        ORDER BY last_seen_time DESC
+        LIMIT ?
+        """
+        with self._lock:
+            rows = self._connection.execute(sql, (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
     def close(self) -> None:
         with self._lock:
             self._connection.close()

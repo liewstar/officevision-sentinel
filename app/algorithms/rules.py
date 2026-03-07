@@ -18,10 +18,11 @@ class BehaviorRuleEngine:
         self.regions_by_name = regions_by_name
         self.cooldown_seconds = int(rules.get("alert_cooldown_seconds", 10))
         self.work_hours = self._parse_work_hours(rules.get("work_hours", ["08:00", "20:00"]))
+        self.visitor_grace_seconds = int(rules.get("visitor_grace_seconds", 8))
         self.track_contexts: dict[int, TrackRuleContext] = {}
         self.last_alert_time: dict[tuple[int, str, str], datetime] = {}
 
-    def evaluate(self, track, timestamp: datetime) -> list[AlertRecord]:
+    def evaluate(self, track, active_tracks: list, timestamp: datetime) -> list[AlertRecord]:
         context = self.track_contexts.setdefault(track.track_id, TrackRuleContext())
         if track.current_region != context.current_region:
             context.current_region = track.current_region
@@ -75,6 +76,35 @@ class BehaviorRuleEngine:
             if alert:
                 alerts.append(alert)
 
+        if region.allowed_roles and track.person_type not in set(region.allowed_roles):
+            alert = self._build_alert(
+                code="ROLE_NOT_ALLOWED",
+                level=region.alert_level,
+                description=f"{track.person_name} 的人员类型 {track.person_type} 不允许进入区域 {region.name}",
+                track=track,
+                region_name=region.name,
+                timestamp=timestamp,
+            )
+            if alert:
+                alerts.append(alert)
+
+        if (
+            region.require_employee_companion
+            and track.person_type == "visitor"
+            and dwell_seconds >= self.visitor_grace_seconds
+            and not self._has_employee_companion(track, active_tracks)
+        ):
+            alert = self._build_alert(
+                code="VISITOR_UNESCORTED",
+                level="medium",
+                description=f"访客 {track.person_name} 在区域 {region.name} 内未检测到员工陪同",
+                track=track,
+                region_name=region.name,
+                timestamp=timestamp,
+            )
+            if alert:
+                alerts.append(alert)
+
         if region.region_type in {"office", "restricted"} and not self._within_work_hours(timestamp.time()):
             alert = self._build_alert(
                 code="AFTER_HOURS_ACTIVITY",
@@ -93,6 +123,16 @@ class BehaviorRuleEngine:
         for track_id in list(self.track_contexts.keys()):
             if track_id not in active_track_ids:
                 self.track_contexts.pop(track_id, None)
+
+    def _has_employee_companion(self, track, active_tracks: list) -> bool:
+        for other_track in active_tracks:
+            if other_track.track_id == track.track_id:
+                continue
+            if other_track.current_region != track.current_region:
+                continue
+            if other_track.person_type == "employee":
+                return True
+        return False
 
     def _build_alert(self, code: str, level: str, description: str, track, region_name: str, timestamp: datetime):
         key = (track.track_id, code, region_name)
@@ -120,4 +160,3 @@ class BehaviorRuleEngine:
     def _within_work_hours(self, current_time: time) -> bool:
         start, end = self.work_hours
         return start <= current_time <= end
-

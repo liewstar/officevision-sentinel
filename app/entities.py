@@ -43,6 +43,7 @@ class Region:
     max_dwell_seconds: int = 0
     alert_level: str = "medium"
     allowed_roles: list[str] = field(default_factory=list)
+    require_employee_companion: bool = False
     priority: int = 0
 
 

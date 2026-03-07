@@ -6,6 +6,7 @@ from PyQt5.QtCore import QPoint, QRect, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDialog,
     QFileDialog,
@@ -463,6 +464,11 @@ class RegionEditorDialog(QDialog):
         self.alert_level_combo.addItem("中", "medium")
         self.alert_level_combo.addItem("高", "high")
 
+        self.allowed_roles_edit = QLineEdit()
+        self.allowed_roles_edit.setPlaceholderText("employee, visitor")
+
+        self.require_employee_companion_check = QCheckBox("访客需员工陪同")
+
         self.tip_label = QLabel(
             "操作更简单了：在空白处直接拖拽即可新建矩形区域；点击已有区域后可直接拖动位置；拖动四角小方块可缩放。"
         )
@@ -484,6 +490,8 @@ class RegionEditorDialog(QDialog):
         advanced_form.addRow("优先级", self.priority_spin)
         advanced_form.addRow("最大停留秒数", self.dwell_spin)
         advanced_form.addRow("告警等级", self.alert_level_combo)
+        advanced_form.addRow("允许角色", self.allowed_roles_edit)
+        advanced_form.addRow("陪同要求", self.require_employee_companion_check)
 
         load_image_button = QPushButton("从文件加载截图")
         load_image_button.clicked.connect(self.load_image)
@@ -555,6 +563,8 @@ class RegionEditorDialog(QDialog):
             "priority": self.priority_spin.value(),
             "max_dwell_seconds": self.dwell_spin.value(),
             "alert_level": self.alert_level_combo.currentData(),
+            "allowed_roles": self._parse_allowed_roles_text(),
+            "require_employee_companion": self.require_employee_companion_check.isChecked(),
             "points": points,
         }
         self.regions.append(region)
@@ -585,6 +595,8 @@ class RegionEditorDialog(QDialog):
         region["priority"] = self.priority_spin.value()
         region["max_dwell_seconds"] = self.dwell_spin.value()
         region["alert_level"] = self.alert_level_combo.currentData()
+        region["allowed_roles"] = self._parse_allowed_roles_text()
+        region["require_employee_companion"] = self.require_employee_companion_check.isChecked()
 
         self.canvas.set_regions(self.regions)
         self.canvas.set_selected_index(index)
@@ -671,6 +683,8 @@ class RegionEditorDialog(QDialog):
             self.dwell_spin.setValue(int(region.get("max_dwell_seconds", 0)))
             alert_index = max(0, self.alert_level_combo.findData(region.get("alert_level", "medium")))
             self.alert_level_combo.setCurrentIndex(alert_index)
+            self.allowed_roles_edit.setText(self._format_allowed_roles(region.get("allowed_roles", [])))
+            self.require_employee_companion_check.setChecked(bool(region.get("require_employee_companion", False)))
         else:
             self.name_edit.clear()
             self.apply_defaults_for_type(self.type_combo.currentData())
@@ -686,18 +700,35 @@ class RegionEditorDialog(QDialog):
         if region_type == "entry":
             self.dwell_spin.setValue(20)
             self.alert_level_combo.setCurrentIndex(0)
+            self.allowed_roles_edit.setText("")
+            self.require_employee_companion_check.setChecked(False)
         elif region_type == "office":
             self.dwell_spin.setValue(1800)
             self.alert_level_combo.setCurrentIndex(1)
+            self.allowed_roles_edit.setText("employee, visitor")
+            self.require_employee_companion_check.setChecked(False)
         elif region_type == "restricted":
             self.dwell_spin.setValue(30)
             self.alert_level_combo.setCurrentIndex(2)
+            self.allowed_roles_edit.setText("employee")
+            self.require_employee_companion_check.setChecked(False)
         else:
             self.dwell_spin.setValue(60)
             self.alert_level_combo.setCurrentIndex(1)
+            self.allowed_roles_edit.setText("employee, visitor")
+            self.require_employee_companion_check.setChecked(False)
 
         if not self.name_edit.text().strip():
             self.name_edit.setText(self._build_default_region_name(region_type))
+
+    def _parse_allowed_roles_text(self) -> list[str]:
+        text = self.allowed_roles_edit.text().strip()
+        if not text:
+            return []
+        return [item.strip() for item in text.split(",") if item.strip()]
+
+    def _format_allowed_roles(self, allowed_roles: list[str]) -> str:
+        return ", ".join(role.strip() for role in allowed_roles if role.strip())
 
     def _build_default_region_name(self, region_type: str) -> str:
         base_name = REGION_TYPE_TEXT.get(region_type, "自定义区域")

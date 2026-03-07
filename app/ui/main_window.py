@@ -27,6 +27,7 @@ from app.config import load_yaml_config
 from app.ui.access_event_dialog import AccessEventDialog
 from app.ui.face_library_dialog import FaceLibraryDialog
 from app.ui.interaction_event_dialog import InteractionEventDialog
+from app.ui.report_center_dialog import ReportCenterDialog
 from app.ui.region_editor_dialog import RegionEditorDialog
 from app.services.pipeline import SurveillancePipeline
 from app.workers.video_worker import VideoWorker
@@ -49,6 +50,8 @@ ALERT_CODE_LABELS = {
     "RESTRICTED_ACCESS": "进入受限区域",
     "UNKNOWN_IN_OFFICE": "未知人员进入办公区",
     "AFTER_HOURS_ACTIVITY": "非工作时间活动",
+    "ROLE_NOT_ALLOWED": "区域角色不匹配",
+    "VISITOR_UNESCORTED": "访客未陪同",
 }
 
 
@@ -198,6 +201,9 @@ class MainWindow(QMainWindow):
         interaction_event_button = QPushButton("人员交集记录")
         interaction_event_button.clicked.connect(self.open_interaction_event_dialog)
 
+        report_center_button = QPushButton("档案与报表")
+        report_center_button.clicked.connect(self.open_report_center_dialog)
+
         action_layout = QHBoxLayout()
         action_layout.setSpacing(10)
         action_layout.addWidget(open_video_button)
@@ -208,6 +214,7 @@ class MainWindow(QMainWindow):
         action_layout.addWidget(region_editor_button)
         action_layout.addWidget(access_event_button)
         action_layout.addWidget(interaction_event_button)
+        action_layout.addWidget(report_center_button)
         action_layout.addStretch(1)
 
         metrics_layout = QHBoxLayout()
@@ -405,6 +412,10 @@ class MainWindow(QMainWindow):
             fetch_events=lambda: self.pipeline.list_recent_interaction_events(limit=200),
             parent=self,
         )
+        dialog.exec_()
+
+    def open_report_center_dialog(self) -> None:
+        dialog = ReportCenterDialog(self.pipeline, parent=self)
         dialog.exec_()
 
     def reload_regions(self) -> None:

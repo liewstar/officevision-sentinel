@@ -24,6 +24,22 @@ rules:
   - 08:00
   - '20:00'
   alert_cooldown_seconds: 10
+  visitor_grace_seconds: 8
+access:
+  entry_region_types:
+  - entry
+  inside_region_types:
+  - office
+  - restricted
+  event_cooldown_seconds: 8
+interaction:
+  enabled_region_types:
+  - office
+  - restricted
+  - custom
+  co_presence_threshold_seconds: 3
+  close_contact_threshold_seconds: 2
+  close_distance_px: 160
 storage:
   db_path: data/db/mvp_surveillance.db
   snapshot_dir: data/snapshots
@@ -54,6 +70,10 @@ regions:
   - 255
   max_dwell_seconds: 1800
   alert_level: medium
+  allowed_roles:
+  - employee
+  - visitor
+  require_employee_companion: false
   points:
   - - 0.0029
     - 0.4076
@@ -71,6 +91,9 @@ regions:
   - 255
   max_dwell_seconds: 30
   alert_level: high
+  allowed_roles:
+  - employee
+  require_employee_companion: false
   points:
   - - 0.0216
     - 0.7074

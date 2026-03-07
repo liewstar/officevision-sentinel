@@ -31,6 +31,7 @@ class RegionManager:
             max_dwell_seconds=int(config.get("max_dwell_seconds", 0)),
             alert_level=config.get("alert_level", "medium"),
             allowed_roles=list(config.get("allowed_roles", [])),
+            require_employee_companion=bool(config.get("require_employee_companion", False)),
             priority=int(
                 config.get(
                     "priority",

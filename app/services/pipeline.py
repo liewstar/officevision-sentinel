@@ -100,7 +100,7 @@ class SurveillancePipeline:
                     event_time=timestamp.isoformat(timespec="seconds"),
                 )
 
-            for alert in self.rule_engine.evaluate(track, timestamp):
+            for alert in self.rule_engine.evaluate(track, active_tracks, timestamp):
                 alert.snapshot_path = self._save_snapshot(annotated, track, alert, timestamp)
                 self.db.log_alert(alert)
                 alerts.append(alert)
@@ -135,6 +135,18 @@ class SurveillancePipeline:
 
     def list_recent_interaction_events(self, limit: int = 100) -> list[dict]:
         return self.db.list_recent_interaction_events(limit=limit)
+
+    def list_person_archives(self, limit: int = 200) -> list[dict]:
+        return self.db.list_person_archives(limit=limit)
+
+    def list_daily_access_summary(self, limit: int = 200) -> list[dict]:
+        return self.db.list_daily_access_summary(limit=limit)
+
+    def list_recent_alert_records(self, limit: int = 200) -> list[dict]:
+        return self.db.list_recent_alert_records(limit=limit)
+
+    def list_region_dwell_summary(self, limit: int = 200) -> list[dict]:
+        return self.db.list_region_dwell_summary(limit=limit)
 
     def _load_people(self) -> list[PersonProfile]:
         face_config = self.config.get("face", {})
