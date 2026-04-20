@@ -32,6 +32,11 @@ face:
   - 0.24
   - 0.12
   quality_weight_power: 1.2
+  reid_weights_path: weights/reid/multiscale_face_reid.pt
+  reid_input_size: 112
+  reid_embedding_dim: 256
+  reid_device: auto
+  reid_use_imagenet_pretrained: false
   vote_window: 6
   vote_min_count: 3
   switch_min_count: 4
@@ -70,7 +75,7 @@ storage:
   snapshot_dir: data/snapshots
   track_log_interval_frames: 10
 regions:
-- name: 入口区域
+- name: 大门入口
   type: entry
   color:
   - 0
@@ -78,53 +83,58 @@ regions:
   - 0
   max_dwell_seconds: 20
   alert_level: low
-  points:
-  - - 0.0181
-    - 0.0548
-  - - 0.9442
-    - 0.0548
-  - - 0.9442
-    - 0.3136
-  - - 0.0181
-    - 0.3136
-- name: 办公区域
-  type: office
-  color:
-  - 0
-  - 165
-  - 255
-  max_dwell_seconds: 1800
-  alert_level: medium
-  allowed_roles:
-  - employee
-  - visitor
+  allowed_roles: []
   require_employee_companion: false
   points:
-  - - 0.0029
-    - 0.4076
-  - - 0.8775
-    - 0.4076
-  - - 0.8775
-    - 0.6828
-  - - 0.0029
-    - 0.6828
-- name: 受限区域
+  - - 0.3822
+    - 0.0
+  - - 0.5313
+    - 0.0
+  - - 0.5313
+    - 0.1932
+  - - 0.3822
+    - 0.1932
+  priority: 100
+- name: 保密室
   type: restricted
   color:
   - 0
   - 0
   - 255
+  priority: 300
   max_dwell_seconds: 30
   alert_level: high
   allowed_roles:
   - employee
   require_employee_companion: false
   points:
-  - - 0.0216
-    - 0.7074
-  - - 0.9157
-    - 0.7074
-  - - 0.9157
-    - 0.9739
-  - - 0.0216
-    - 0.9739
+  - - 0.4605
+    - 0.4622
+  - - 0.775
+    - 0.4622
+  - - 0.775
+    - 0.9974
+  - - 0.4605
+    - 0.9974
+- name: 等候区
+  type: custom
+  color:
+  - 255
+  - 0
+  - 0
+  priority: 50
+  max_dwell_seconds: 60
+  alert_level: medium
+  allowed_roles:
+  - employee
+  - visitor
+  require_employee_companion: false
+  points:
+  - - 0.4599
+    - 0.2154
+  - - 0.7554
+    - 0.2154
+  - - 0.7554
+    - 0.4308
+  - - 0.4599
+    - 0.4308

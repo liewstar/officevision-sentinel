@@ -569,6 +569,103 @@ class OpenCVMultiScaleFusionRecognizer(OpenCVSFaceRecognizer):
         return [value / total for value in weights]
 
 
+class TorchMultiScaleFaceRecognizer(OpenCVSFaceRecognizer):
+    def __init__(
+        self,
+        people: list[PersonProfile],
+        model_dir: str = "weights/opencv_face",
+        cosine_threshold: float = 0.30,
+        detector_score_threshold: float = 0.80,
+        nms_threshold: float = 0.30,
+        min_face_input_size: int = 320,
+        expand_ratio: float = 0.35,
+        reid_weights_path: str = "weights/reid/multiscale_face_reid.pt",
+        reid_input_size: int = 112,
+        reid_embedding_dim: int = 256,
+        reid_device: str = "auto",
+        reid_use_imagenet_pretrained: bool = False,
+    ) -> None:
+        try:
+            import torch
+
+            from app.algorithms.multiscale_reid import (
+                build_inference_transform,
+                build_multiscale_reid_model,
+                load_multiscale_reid_checkpoint,
+                suggest_device,
+            )
+        except Exception as exc:
+            raise RuntimeError(f"Torch 多尺度后端依赖不可用: {exc}") from exc
+
+        self._torch = torch
+        self.reid_input_size = int(reid_input_size)
+        self.reid_embedding_dim = int(reid_embedding_dim)
+        self.reid_weights_path = Path(reid_weights_path)
+        self.reid_device = suggest_device(None if reid_device in {"", "auto"} else reid_device)
+        self.reid_transform = build_inference_transform(self.reid_input_size)
+        self.reid_model = build_multiscale_reid_model(
+            num_classes=0,
+            embedding_dim=self.reid_embedding_dim,
+            input_size=self.reid_input_size,
+            use_imagenet_pretrained=bool(reid_use_imagenet_pretrained),
+        )
+        self.reid_model.to(self.reid_device)
+        self.reid_model.eval()
+
+        if self.reid_weights_path.exists():
+            checkpoint = load_multiscale_reid_checkpoint(self.reid_weights_path, self.reid_device)
+            state_dict = checkpoint.get("model_state") or checkpoint.get("state_dict") or checkpoint
+            current_state = self.reid_model.state_dict()
+            compatible_state = {
+                key: value
+                for key, value in state_dict.items()
+                if key in current_state and tuple(current_state[key].shape) == tuple(value.shape)
+            }
+            skipped_keys = [key for key in state_dict.keys() if key not in compatible_state]
+            missing_keys, unexpected_keys = self.reid_model.load_state_dict(compatible_state, strict=False)
+            if missing_keys:
+                logger.info("多尺度 ReID 权重缺少字段: %s", ", ".join(missing_keys[:6]))
+            if unexpected_keys:
+                logger.info("多尺度 ReID 权重包含额外字段: %s", ", ".join(unexpected_keys[:6]))
+            if skipped_keys:
+                logger.info("多尺度 ReID 权重跳过不兼容字段: %s", ", ".join(skipped_keys[:6]))
+        else:
+            logger.warning("未找到多尺度 ReID 权重，将使用未训练骨架: %s", self.reid_weights_path)
+
+        super().__init__(
+            people,
+            model_dir=model_dir,
+            cosine_threshold=cosine_threshold,
+            detector_score_threshold=detector_score_threshold,
+            nms_threshold=nms_threshold,
+            min_face_input_size=min_face_input_size,
+            expand_ratio=expand_ratio,
+        )
+        suffix = self.reid_weights_path.name if self.reid_weights_path.exists() else "untrained"
+        self.name = f"torch-msf-reid:{suffix}"
+
+    def _extract_feature(self, image: np.ndarray, face: np.ndarray) -> np.ndarray | None:
+        try:
+            aligned_face = self.face_recognizer.alignCrop(image, face)
+        except Exception as exc:
+            logger.debug("Torch 多尺度人脸对齐失败: %s", exc)
+            return None
+
+        if aligned_face is None or aligned_face.size == 0:
+            return None
+
+        rgb = cv2.cvtColor(aligned_face, cv2.COLOR_BGR2RGB)
+        tensor = self.reid_transform(rgb).unsqueeze(0).to(self.reid_device)
+        with self._torch.inference_mode():
+            outputs = self.reid_model(tensor)
+            embedding = outputs["embedding"].squeeze(0).detach().cpu().numpy().astype("float32")
+
+        norm = np.linalg.norm(embedding)
+        if norm == 0:
+            return None
+        return embedding / norm
+
+
 class SimpleFaceRecognizer(BaseFaceRecognizer):
     def __init__(self, people: list[PersonProfile], match_threshold: float = 0.88) -> None:
         super().__init__(people)
@@ -672,7 +769,26 @@ def build_face_recognizer(config: dict, people: list[PersonProfile]) -> BaseFace
     face_config = config.get("face", {})
     backend = face_config.get("backend", "auto")
 
-    if backend in {"auto", "multiscale_sface"}:
+    if backend == "torch_multiscale_reid":
+        try:
+            return TorchMultiScaleFaceRecognizer(
+                people,
+                model_dir=face_config.get("model_dir", "weights/opencv_face"),
+                cosine_threshold=float(face_config.get("cosine_threshold", 0.30)),
+                detector_score_threshold=float(face_config.get("detector_score_threshold", 0.80)),
+                nms_threshold=float(face_config.get("nms_threshold", 0.30)),
+                min_face_input_size=int(face_config.get("min_face_input_size", 320)),
+                expand_ratio=float(face_config.get("expand_ratio", 0.35)),
+                reid_weights_path=face_config.get("reid_weights_path", "weights/reid/multiscale_face_reid.pt"),
+                reid_input_size=int(face_config.get("reid_input_size", 112)),
+                reid_embedding_dim=int(face_config.get("reid_embedding_dim", 256)),
+                reid_device=str(face_config.get("reid_device", "auto")),
+                reid_use_imagenet_pretrained=bool(face_config.get("reid_use_imagenet_pretrained", False)),
+            )
+        except Exception as exc:
+            logger.warning("Torch 多尺度 ReID 初始化失败，回退到多尺度 SFace: %s", exc)
+
+    if backend in {"auto", "multiscale_sface", "torch_multiscale_reid"}:
         try:
             return OpenCVMultiScaleFusionRecognizer(
                 people,
@@ -692,7 +808,7 @@ def build_face_recognizer(config: dict, people: list[PersonProfile]) -> BaseFace
             if backend == "multiscale_sface":
                 logger.warning("由于已显式指定多尺度后端，当前继续尝试标准 SFace 后端")
 
-    if backend in {"auto", "opencv_sface", "multiscale_sface"}:
+    if backend in {"auto", "opencv_sface", "multiscale_sface", "torch_multiscale_reid"}:
         try:
             return OpenCVSFaceRecognizer(
                 people,
