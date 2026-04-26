@@ -40,7 +40,7 @@ def save_people_config(path: str | Path, people: list[dict[str, Any]]) -> None:
 
 def ensure_runtime_dirs(config: dict[str, Any]) -> None:
     storage = config.get("storage", {})
-    db_path = Path(storage.get("db_path", "data/db/mvp_surveillance.db"))
+    db_path = Path(storage.get("db_path", "data/db/officevision_sentinel.db"))
     snapshot_dir = Path(storage.get("snapshot_dir", "data/snapshots"))
     db_path.parent.mkdir(parents=True, exist_ok=True)
     snapshot_dir.mkdir(parents=True, exist_ok=True)

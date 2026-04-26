@@ -45,7 +45,7 @@ class SurveillancePipeline:
         self.interaction_event_engine = InteractionEventEngine(self.config, self.region_manager.by_name)
         self.rule_engine = BehaviorRuleEngine(self.config, self.region_manager.by_name)
 
-        self.db = DatabaseManager(self.config.get("storage", {}).get("db_path", "data/db/mvp_surveillance.db"))
+        self.db = DatabaseManager(self.config.get("storage", {}).get("db_path", "data/db/officevision_sentinel.db"))
         self.db.upsert_people(self.people)
 
         self.frame_index = 0
@@ -71,8 +71,21 @@ class SurveillancePipeline:
 
         detections = self.detector.detect(frame)
         active_tracks, _ = self.tracker.update(detections, timestamp)
+        recognition_tracks: list[TrackState] = []
+        for track in active_tracks:
+            if track.face_bbox is None:
+                recognition_tracks.append(track)
+                continue
 
-        self._apply_face_recognition(frame, active_tracks, timestamp)
+            interval = (
+                self.face_recognition_interval_frames
+                if track.person_type == "unknown"
+                else self.face_recognition_known_interval_frames
+            )
+            if interval <= 1 or self.frame_index % interval == 0:
+                recognition_tracks.append(track)
+        if recognition_tracks:
+            self._apply_face_recognition(frame, recognition_tracks, timestamp)
 
         alerts: list[AlertRecord] = []
         access_events = []
@@ -191,6 +204,11 @@ class SurveillancePipeline:
         self.face_release_unknown_frames = int(face_config.get("release_unknown_frames", 6))
         self.face_support_ratio = float(face_config.get("support_ratio", 0.50))
         self.face_switch_support_ratio = float(face_config.get("switch_support_ratio", 0.65))
+        self.face_recognition_interval_frames = max(1, int(face_config.get("recognition_interval_frames", 2)))
+        self.face_recognition_known_interval_frames = max(
+            1,
+            int(face_config.get("recognition_known_interval_frames", 10)),
+        )
 
     def _apply_face_recognition(self, frame, active_tracks: list[TrackState], timestamp: datetime) -> None:
         candidate_results: list[tuple[float, float, TrackState, object]] = []

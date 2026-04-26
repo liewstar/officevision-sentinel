@@ -1,21 +1,27 @@
 app:
-  title: 办公区域视频监控系统 MVP
+  title: OfficeVision Sentinel
 video:
   default_source: 0
+  process_width: 1280
 detector:
   backend: auto
   model: yolov8n.pt
   confidence: 0.35
+  runtime: auto
+  onnx_provider: auto
+  input_size: 512
+  nms_iou: 0.5
 tracker:
   max_distance: 90
   max_missed: 20
 face:
-  backend: multiscale_sface
+  backend: opencv_sface
   people_config: config/people.yaml
   model_dir: weights/opencv_face
   cosine_threshold: 0.3
   detector_score_threshold: 0.8
   nms_threshold: 0.3
+  onnx_provider: auto
   min_face_input_size: 320
   expand_ratio: 0.35
   match_threshold: 0.88
@@ -47,6 +53,8 @@ face:
   quality_threshold: 0.2
   detector_accept_threshold: 0.8
   release_unknown_frames: 6
+  recognition_interval_frames: 6
+  recognition_known_interval_frames: 15
   support_ratio: 0.5
   switch_support_ratio: 0.65
 rules:
@@ -71,7 +79,7 @@ interaction:
   close_contact_threshold_seconds: 2
   close_distance_px: 160
 storage:
-  db_path: data/db/mvp_surveillance.db
+  db_path: data/db/officevision_sentinel.db
   snapshot_dir: data/snapshots
   track_log_interval_frames: 10
 regions:
@@ -86,14 +94,14 @@ regions:
   allowed_roles: []
   require_employee_companion: false
   points:
-  - - 0.3822
-    - 0.0
-  - - 0.5313
-    - 0.0
-  - - 0.5313
-    - 0.1932
-  - - 0.3822
-    - 0.1932
+  - - 0.2544
+    - 0.0339
+  - - 0.5176
+    - 0.0339
+  - - 0.5176
+    - 0.2102
+  - - 0.2544
+    - 0.2102
   priority: 100
 - name: 保密室
   type: restricted
@@ -130,11 +138,11 @@ regions:
   - visitor
   require_employee_companion: false
   points:
-  - - 0.4599
-    - 0.2154
-  - - 0.7554
-    - 0.2154
-  - - 0.7554
-    - 0.4308
-  - - 0.4599
-    - 0.4308
+  - - 0.4609
+    - 0.2363
+  - - 0.7564
+    - 0.2363
+  - - 0.7564
+    - 0.4517
+  - - 0.4609
+    - 0.4517

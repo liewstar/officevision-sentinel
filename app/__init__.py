@@ -1,2 +1,1 @@
-"""办公区域视频监控系统 MVP。"""
-
+"""OfficeVision Sentinel."""

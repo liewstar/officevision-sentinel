@@ -67,7 +67,7 @@ class MainWindow(QMainWindow):
         self._current_image: QImage | None = None
         self._current_raw_image: QImage | None = None
 
-        self.setWindowTitle(self.config.get("app", {}).get("title", "办公区域视频监控系统 MVP"))
+        self.setWindowTitle(self.config.get("app", {}).get("title", "OfficeVision Sentinel"))
         self.resize(1600, 960)
         self._apply_styles()
 
@@ -87,7 +87,7 @@ class MainWindow(QMainWindow):
         self.alert_table.setHorizontalHeaderLabels(["时间", "告警等级", "告警类型", "人员", "区域"])
         self._setup_alert_table()
 
-        db_name = Path(self.config.get("storage", {}).get("db_path", "data/db/mvp_surveillance.db")).name
+        db_name = Path(self.config.get("storage", {}).get("db_path", "data/db/officevision_sentinel.db")).name
         self.backend_label = self._build_metric_label(f"检测器：{self.pipeline.detector_name}")
         self.gallery_label = self._build_metric_label(f"人脸库：{len(self.pipeline.face_recognizer.gallery)}")
         self.db_label = self._build_metric_label(f"数据库：{db_name}")
@@ -167,9 +167,9 @@ class MainWindow(QMainWindow):
         )
 
     def _build_layout(self) -> None:
-        title_label = QLabel("办公区域视频监控系统")
+        title_label = QLabel("OfficeVision Sentinel")
         title_label.setObjectName("titleLabel")
-        subtitle_label = QLabel("MVP 版本：实时监控、区域识别、轨迹追踪与告警联动")
+        subtitle_label = QLabel("实时监控、区域识别、轨迹追踪与告警联动")
         subtitle_label.setObjectName("subtitleLabel")
 
         title_layout = QVBoxLayout()
@@ -424,12 +424,12 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"区域配置已重载，当前区域数：{region_count}")
 
     def update_frame(self, image) -> None:
-        self._current_image = image.copy()
+        self._current_image = image
         self._current_pixmap = QPixmap.fromImage(image)
         self._refresh_video_pixmap()
 
     def update_raw_frame(self, image) -> None:
-        self._current_raw_image = image.copy()
+        self._current_raw_image = image
 
     def update_tracks(self, tracks) -> None:
         self.track_table.setRowCount(len(tracks))
@@ -488,7 +488,7 @@ class MainWindow(QMainWindow):
         scaled = self._current_pixmap.scaled(
             self.video_label.size(),
             Qt.KeepAspectRatio,
-            Qt.SmoothTransformation,
+            Qt.FastTransformation,
         )
         self.video_label.setPixmap(scaled)
 

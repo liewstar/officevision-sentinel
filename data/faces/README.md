@@ -7,5 +7,4 @@
 
 然后在 `config/people.yaml` 中维护对应的 `person_code`、`name` 和 `person_type`。
 
-当前 MVP 使用的是基于 OpenCV Haar + 简单灰度向量的占位识别方式，后续可以无缝替换为 `InsightFace`。
-
+默认识别后端为 `opencv_sface`，可在 `config/config.yaml` 中切换识别配置或阈值参数。

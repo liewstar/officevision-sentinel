@@ -129,9 +129,10 @@ class OpenCVSFaceRecognizer(BaseFaceRecognizer):
         nms_threshold: float = 0.30,
         min_face_input_size: int = 320,
         expand_ratio: float = 0.35,
+        onnx_provider: str = "auto",
     ) -> None:
         super().__init__(people)
-        self.name = "opencv-sface"
+        self.name = "opencv-sface-cpu"
         self.model_dir = Path(model_dir)
         self.model_dir.mkdir(parents=True, exist_ok=True)
         self.detector_path = self._ensure_model_file(
@@ -147,6 +148,11 @@ class OpenCVSFaceRecognizer(BaseFaceRecognizer):
         self.nms_threshold = nms_threshold
         self.min_face_input_size = min_face_input_size
         self.expand_ratio = expand_ratio
+        self.onnx_provider = str(onnx_provider or "auto").lower()
+        self.ort_session = None
+        self.ort_input_name = ""
+        self.ort_output_name = ""
+        self.ort_provider = ""
 
         self.face_detector = cv2.FaceDetectorYN_create(
             str(self.detector_path),
@@ -157,6 +163,10 @@ class OpenCVSFaceRecognizer(BaseFaceRecognizer):
             5000,
         )
         self.face_recognizer = cv2.FaceRecognizerSF_create(str(self.recognizer_path), "")
+        self._init_onnx_runtime()
+        if self.ort_provider:
+            provider_name = self.ort_provider.replace("ExecutionProvider", "").lower()
+            self.name = f"opencv-sface-ort-{provider_name}"
         self.reload_gallery()
 
     def reload_gallery(self) -> None:
@@ -275,7 +285,15 @@ class OpenCVSFaceRecognizer(BaseFaceRecognizer):
     def _extract_feature(self, image: np.ndarray, face: np.ndarray) -> np.ndarray | None:
         try:
             aligned_face = self.face_recognizer.alignCrop(image, face)
-            feature = self.face_recognizer.feature(aligned_face)
+            if aligned_face is None or aligned_face.size == 0:
+                return None
+            if self.ort_session is not None:
+                rgb = cv2.cvtColor(aligned_face, cv2.COLOR_BGR2RGB)
+                blob = np.transpose(rgb, (2, 0, 1)).astype("float32", copy=False)
+                blob = np.ascontiguousarray(blob[np.newaxis, ...])
+                feature = self.ort_session.run([self.ort_output_name], {self.ort_input_name: blob})[0]
+            else:
+                feature = self.face_recognizer.feature(aligned_face)
         except Exception as exc:
             logger.debug("SFace 特征提取失败: %s", exc)
             return None
@@ -286,6 +304,51 @@ class OpenCVSFaceRecognizer(BaseFaceRecognizer):
         if norm == 0:
             return None
         return vector / norm
+
+    def _init_onnx_runtime(self) -> None:
+        try:
+            import onnxruntime as ort
+        except Exception as exc:
+            logger.info("ONNX Runtime 不可用，SFace 保持 CPU 路线: %s", exc)
+            return
+
+        provider_order = {
+            "auto": [
+                "CUDAExecutionProvider",
+                "DmlExecutionProvider",
+                "CoreMLExecutionProvider",
+                "OpenVINOExecutionProvider",
+                "CPUExecutionProvider",
+            ],
+            "cuda": ["CUDAExecutionProvider", "CPUExecutionProvider"],
+            "directml": ["DmlExecutionProvider", "CPUExecutionProvider"],
+            "coreml": ["CoreMLExecutionProvider", "CPUExecutionProvider"],
+            "openvino": ["OpenVINOExecutionProvider", "CPUExecutionProvider"],
+            "cpu": ["CPUExecutionProvider"],
+        }
+        ordered = provider_order.get(self.onnx_provider, provider_order["auto"])
+        available = ort.get_available_providers()
+        providers = [provider for provider in ordered if provider in available]
+        if not providers:
+            return
+        if "CPUExecutionProvider" in available and "CPUExecutionProvider" not in providers:
+            providers.append("CPUExecutionProvider")
+
+        options = ort.SessionOptions()
+        options.log_severity_level = 3
+        try:
+            self.ort_session = ort.InferenceSession(
+                str(self.recognizer_path),
+                sess_options=options,
+                providers=providers,
+            )
+        except Exception as exc:
+            logger.warning("ONNX Runtime SFace 初始化失败，继续使用 OpenCV CPU 特征提取: %s", exc)
+            self.ort_session = None
+            return
+        self.ort_input_name = self.ort_session.get_inputs()[0].name
+        self.ort_output_name = self.ort_session.get_outputs()[0].name
+        self.ort_provider = self.ort_session.get_providers()[0]
 
     def _extract_search_roi(
         self,
@@ -345,6 +408,7 @@ class OpenCVMultiScaleFusionRecognizer(OpenCVSFaceRecognizer):
         nms_threshold: float = 0.30,
         min_face_input_size: int = 320,
         expand_ratio: float = 0.35,
+        onnx_provider: str = "auto",
         runtime_scale_factors: list[float] | None = None,
         gallery_scale_factors: list[float] | None = None,
         scale_weights: list[float] | None = None,
@@ -371,8 +435,10 @@ class OpenCVMultiScaleFusionRecognizer(OpenCVSFaceRecognizer):
             nms_threshold=nms_threshold,
             min_face_input_size=min_face_input_size,
             expand_ratio=expand_ratio,
+            onnx_provider=onnx_provider,
         )
-        self.name = "opencv-sface-multiscale"
+        provider_name = self.ort_provider.replace("ExecutionProvider", "").lower() if self.ort_provider else "cpu"
+        self.name = f"opencv-sface-multiscale-{provider_name}"
 
     def reload_gallery(self) -> None:
         gallery: dict[str, list[np.ndarray]] = {}
@@ -579,6 +645,7 @@ class TorchMultiScaleFaceRecognizer(OpenCVSFaceRecognizer):
         nms_threshold: float = 0.30,
         min_face_input_size: int = 320,
         expand_ratio: float = 0.35,
+        onnx_provider: str = "auto",
         reid_weights_path: str = "weights/reid/multiscale_face_reid.pt",
         reid_input_size: int = 112,
         reid_embedding_dim: int = 256,
@@ -640,6 +707,7 @@ class TorchMultiScaleFaceRecognizer(OpenCVSFaceRecognizer):
             nms_threshold=nms_threshold,
             min_face_input_size=min_face_input_size,
             expand_ratio=expand_ratio,
+            onnx_provider=onnx_provider,
         )
         suffix = self.reid_weights_path.name if self.reid_weights_path.exists() else "untrained"
         self.name = f"torch-msf-reid:{suffix}"
@@ -779,6 +847,7 @@ def build_face_recognizer(config: dict, people: list[PersonProfile]) -> BaseFace
                 nms_threshold=float(face_config.get("nms_threshold", 0.30)),
                 min_face_input_size=int(face_config.get("min_face_input_size", 320)),
                 expand_ratio=float(face_config.get("expand_ratio", 0.35)),
+                onnx_provider=str(face_config.get("onnx_provider", "auto")),
                 reid_weights_path=face_config.get("reid_weights_path", "weights/reid/multiscale_face_reid.pt"),
                 reid_input_size=int(face_config.get("reid_input_size", 112)),
                 reid_embedding_dim=int(face_config.get("reid_embedding_dim", 256)),
@@ -798,6 +867,7 @@ def build_face_recognizer(config: dict, people: list[PersonProfile]) -> BaseFace
                 nms_threshold=float(face_config.get("nms_threshold", 0.30)),
                 min_face_input_size=int(face_config.get("min_face_input_size", 320)),
                 expand_ratio=float(face_config.get("expand_ratio", 0.35)),
+                onnx_provider=str(face_config.get("onnx_provider", "auto")),
                 runtime_scale_factors=face_config.get("runtime_scale_factors", [1.0, 1.12, 1.28]),
                 gallery_scale_factors=face_config.get("gallery_scale_factors", [1.0, 1.18, 1.35]),
                 scale_weights=face_config.get("scale_weights", [0.64, 0.24, 0.12]),
@@ -818,6 +888,7 @@ def build_face_recognizer(config: dict, people: list[PersonProfile]) -> BaseFace
                 nms_threshold=float(face_config.get("nms_threshold", 0.30)),
                 min_face_input_size=int(face_config.get("min_face_input_size", 320)),
                 expand_ratio=float(face_config.get("expand_ratio", 0.35)),
+                onnx_provider=str(face_config.get("onnx_provider", "auto")),
             )
         except Exception as exc:
             logger.warning("OpenCV SFace 初始化失败，回退到简化识别器: %s", exc)

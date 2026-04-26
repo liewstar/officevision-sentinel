@@ -1,18 +1,19 @@
 people:
-- person_code: emp_001
-  name: 廖
+- person_code: '1'
+  name: 员工A
   person_type: employee
-  department: 研发部
-  position: 算法实习生
+  department: 部门A
+  position: 岗位A
   remark: ''
   face_images:
-  - data/faces/emp_001/个人照片.png
-  - data/faces/emp_001/WIN_20260307_23_45_33_Pro.jpg
-- person_code: visitor_001
-  name: 徐
-  person_type: visitor
-  department: 外来访客
-  position: 访客
+  - data/faces/1/人员A-1.png
+  - data/faces/1/人员A-2.png
+- person_code: '2'
+  name: 员工B
+  person_type: employee
+  department: 部门A
+  position: 岗位A
   remark: ''
   face_images:
-  - data/faces/visitor_001/WIN_20260308_02_02_21_Pro.jpg
+  - data/faces/2/人员B-1.png
+  - data/faces/2/人员B-2.png

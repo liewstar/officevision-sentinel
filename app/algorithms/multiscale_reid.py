@@ -275,11 +275,24 @@ def count_trainable_parameters(model: nn.Module) -> int:
     return int(sum(parameter.numel() for parameter in model.parameters() if parameter.requires_grad))
 
 
-def suggest_device(device: str | None = None) -> torch.device:
+def suggest_device(device: str | None = None):
     if device:
+        normalized = str(device).strip().lower()
+        if normalized in {"directml", "dml"}:
+            import torch_directml
+
+            return torch_directml.device()
         return torch.device(device)
     if torch.cuda.is_available():
         return torch.device("cuda")
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return torch.device("mps")
+    try:
+        import torch_directml
+
+        return torch_directml.device()
+    except Exception:
+        pass
     return torch.device("cpu")
 
 

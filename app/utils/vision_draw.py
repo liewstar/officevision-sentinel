@@ -44,29 +44,37 @@ def draw_text(
         return frame
 
     font = _get_font(font_size)
-    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    pil_image = Image.fromarray(rgb_frame)
-    draw = ImageDraw.Draw(pil_image)
-
     x, y = position
-    text_bbox = draw.textbbox((x, y), text, font=font)
-    text_width = text_bbox[2] - text_bbox[0]
-    text_height = text_bbox[3] - text_bbox[1]
     pad_x, pad_y = padding
+    text_bbox = font.getbbox(text)
+    text_width = max(1, text_bbox[2] - text_bbox[0])
+    text_height = max(1, text_bbox[3] - text_bbox[1])
+    frame_height, frame_width = frame.shape[:2]
+    left = max(0, x - pad_x)
+    top = max(0, y - pad_y)
+    right = min(frame_width, x + text_width + pad_x)
+    bottom = min(frame_height, y + text_height + pad_y)
+    if right <= left or bottom <= top:
+        return frame
+
+    roi = frame[top:bottom, left:right]
+    rgb_roi = cv2.cvtColor(roi, cv2.COLOR_BGR2RGB)
+    pil_image = Image.fromarray(rgb_roi)
+    draw = ImageDraw.Draw(pil_image)
+    local_x = x - left
+    local_y = y - top
 
     if background_color is not None:
         bg_rgb = (background_color[2], background_color[1], background_color[0])
         bg_rect = (
-            x - pad_x,
-            y - pad_y,
-            x + text_width + pad_x,
-            y + text_height + pad_y,
+            local_x - pad_x,
+            local_y - pad_y,
+            local_x + text_width + pad_x,
+            local_y + text_height + pad_y,
         )
         draw.rounded_rectangle(bg_rect, radius=6, fill=bg_rgb)
 
     text_rgb = (color[2], color[1], color[0])
-    draw.text((x, y), text, font=font, fill=text_rgb)
-
-    frame[:] = cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
+    draw.text((local_x, local_y), text, font=font, fill=text_rgb)
+    frame[top:bottom, left:right] = cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
     return frame
-

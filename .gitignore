@@ -1,5 +1,8 @@
 __pycache__/
 *.pyc
+build/
+dist/
+*.spec
 data/db/
 data/db/*.db
 data/snapshots/
@@ -7,6 +10,7 @@ data/snapshots/*.jpg
 data/snapshots/*.png
 weights/
 *.pt
+*.onnx
 run_*.log
 data/faces/*/*
 !data/faces/README.md

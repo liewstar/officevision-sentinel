@@ -4,3 +4,5 @@ numpy
 PyYAML
 ultralytics
 Pillow
+onnx
+onnxruntime-directml; platform_system == "Windows"
